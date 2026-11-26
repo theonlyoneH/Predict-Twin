@@ -17,6 +17,7 @@ export class Machine extends Model<InferAttributes<Machine>, InferCreationAttrib
   declare location: string | null;
   declare opcPrefix: string | null;
   declare enabled: CreationOptional<boolean>;
+  declare lastResetAt: CreationOptional<Date | null>;
   declare createdAt: CreationOptional<Date>;
 }
 
@@ -27,6 +28,7 @@ Machine.init(
     location: { type: DataTypes.TEXT },
     opcPrefix: { type: DataTypes.TEXT, field: 'opc_prefix' },
     enabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
+    lastResetAt: { type: DataTypes.DATE, field: 'last_reset_at' },
     createdAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW, field: 'created_at' },
   },
   { sequelize, tableName: 'machines', timestamps: false },

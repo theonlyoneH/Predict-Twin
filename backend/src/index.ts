@@ -7,7 +7,7 @@ import { AlertService } from './alerts/service';
 import { config } from './config';
 import { migrate } from './db/migrate';
 import { Ingestor } from './ingest';
-import { enabledMachines, initDb, SensorReading, sequelize } from './models';
+import { enabledMachines, initDb, Machine, SensorReading, sequelize } from './models';
 import { OpcFleetClient } from './opcClient';
 import { alertsRouter, extendWithAlerts } from './routes/alerts';
 import { fleetRouter } from './routes/fleet';
@@ -55,10 +55,12 @@ async function main(): Promise<void> {
     webhookUrl: config.alertWebhookUrl,
   });
 
-  // Resume scoring right after a restart: seed each buffer with recent readings from the DB.
-  const since = new Date(Date.now() - config.scoreWindowS * 1000);
+  // Resume scoring right after a restart: seed each buffer with recent readings from the DB,
+  // but never with readings from before the machine's last reset (the old, worn part).
+  const windowStart = Date.now() - config.scoreWindowS * 1000;
   for (const m of machines) {
-    const rows = await SensorReading.findAll({ where: { machineId: m.id, ts: { [Op.gte]: since } }, order: [['ts', 'ASC']] });
+    const since = new Date(Math.max(windowStart, m.lastResetAt ? m.lastResetAt.getTime() : 0));
+    const rows = await SensorReading.findAll({ where: { machineId: m.id, ts: { [Op.gt]: since } }, order: [['ts', 'ASC']] });
     worker.seed(m.id, rows.map(toLive));
   }
 
@@ -129,6 +131,7 @@ async function main(): Promise<void> {
   fleet.on('reset', (machineId: number) => {
     console.log(`[opc] machine ${machineId} reset: scoring history cleared`);
     worker.reset(machineId);
+    Machine.update({ lastResetAt: new Date() }, { where: { id: machineId } }).catch((err) => console.error('[db] last_reset_at', err));
     alerts.onReset(machineId).catch((err) => console.error('[alerts] reset failed', err));
   });
 
