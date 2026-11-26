@@ -1,0 +1,249 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import { onOpenChange, subscribe } from '../live';
+import type { Alert, AlertStatus, FleetMachine, HealthResult, LimitsConfig } from '../types';
+import { mergeByTs } from './useWebSocket';
+
+// ---- limits (one fetch per page load) ---------------------------------------------
+
+let limitsPromise: Promise<LimitsConfig> | null = null;
+
+export function useLimits(): LimitsConfig | null {
+  const [limits, setLimits] = useState<LimitsConfig | null>(null);
+  useEffect(() => {
+    limitsPromise ??= api.limits().catch((e) => {
+      limitsPromise = null;
+      throw e;
+    });
+    let alive = true;
+    limitsPromise.then((l) => alive && setLimits(l)).catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return limits;
+}
+
+// ---- fleet -------------------------------------------------------------------------
+
+export interface SparkPoint {
+  ts: string;
+  health: number | null;
+}
+
+const SPARK_WINDOW_MS = 10 * 60 * 1000;
+
+/** /api/fleet plus live updates; each machine also gets a 10-minute health sparkline. */
+export function useFleet() {
+  const [machines, setMachines] = useState<FleetMachine[] | null>(null);
+  const [sparks, setSparks] = useState<Record<number, SparkPoint[]>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const m = await api.fleet();
+      setMachines(m);
+      setError(null);
+      const from = new Date(Date.now() - SPARK_WINDOW_MS);
+      const series = await Promise.all(
+        m.map((x) => api.healthBuckets(x.id, from, '10s').catch(() => [])),
+      );
+      setSparks(Object.fromEntries(m.map((x, i) => [x.id, series[i].map((b) => ({ ts: b.ts, health: b.healthPct }))])));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubOpen = onOpenChange((open) => open && void load());
+    // Counts and availability are cheap to refresh; live values come over the socket.
+    const t = window.setInterval(() => {
+      api.fleet().then(setMachines).catch(() => undefined);
+    }, 15_000);
+    const unsub = subscribe((msg) => {
+      if (msg.type === 'health') {
+        const { type: _t, ...h } = msg;
+        setMachines((prev) => prev?.map((m) => (m.id === msg.machineId ? { ...m, latestHealth: h as HealthResult } : m)) ?? prev);
+        setSparks((prev) => {
+          const cut = new Date(Date.now() - SPARK_WINDOW_MS).toISOString();
+          const pts = [...(prev[msg.machineId] ?? []).filter((p) => p.ts >= cut), { ts: msg.ts, health: msg.healthPct }];
+          return { ...prev, [msg.machineId]: pts };
+        });
+      } else if (msg.type === 'reading') {
+        setMachines((prev) => prev?.map((m) => (m.id === msg.machineId ? { ...m, latestReading: msg.data } : m)) ?? prev);
+      } else if (msg.type === 'status') {
+        setMachines(
+          (prev) =>
+            prev?.map((m) =>
+              m.id === msg.machineId
+                ? { ...m, mode: msg.data.mode, speedFactor: msg.data.speedFactor, wear: msg.data.wear, available: msg.data.available && msg.data.connected }
+                : m,
+            ) ?? prev,
+        );
+      } else if (msg.type === 'alert') {
+        api.fleet().then(setMachines).catch(() => undefined);
+      }
+    });
+    return () => {
+      unsubOpen();
+      unsub();
+      window.clearInterval(t);
+    };
+  }, [load]);
+
+  return { machines, sparks, error };
+}
+
+// ---- machine health ------------------------------------------------------------------
+
+export type Range = 'live' | '30m' | '6h' | '24h';
+export const RANGES: Record<Range, { label: string; ms: number; bucket?: string }> = {
+  live: { label: 'Live (5 min)', ms: 5 * 60 * 1000 },
+  '30m': { label: '30 min', ms: 30 * 60 * 1000, bucket: '5s' },
+  '6h': { label: '6 h', ms: 6 * 3600 * 1000, bucket: '1m' },
+  '24h': { label: '24 h', ms: 24 * 3600 * 1000, bucket: '5m' },
+};
+
+export interface HealthPoint {
+  ts: string;
+  health: number | null;
+  risk: number | null;
+}
+
+/**
+ * Health series for one machine and range, plus the newest full result (KPIs,
+ * digital twin). Live range: raw 1 Hz rows, topped up after every WS health message.
+ * Longer ranges: server-side buckets, refreshed every 15 s.
+ */
+export function useMachineHealth(machineId: number, range: Range) {
+  const [points, setPoints] = useState<HealthPoint[]>([]);
+  const [latest, setLatest] = useState<HealthResult | null>(null);
+  const lastTs = useRef<string | null>(null);
+
+  useEffect(() => {
+    setLatest(null);
+    api
+      .healthLatest(machineId)
+      .then((h) => setLatest((cur) => cur ?? h))
+      .catch(() => undefined);
+  }, [machineId]);
+
+  useEffect(() => {
+    let alive = true;
+    const r = RANGES[range];
+    setPoints([]);
+    lastTs.current = null;
+    const toPoint = (h: { ts: string; healthPct: number | null; failureRisk: number | null }): HealthPoint => ({
+      ts: h.ts,
+      health: h.healthPct,
+      risk: h.failureRisk,
+    });
+
+    const loadRaw = async (from: Date) => {
+      const rows = await api.health(machineId, from);
+      if (!alive || !rows.length) return;
+      lastTs.current = rows[rows.length - 1].ts;
+      setPoints((prev) => mergeByTs(prev, rows.map(toPoint), r.ms / 1000 + 60).filter((p) => p.ts >= new Date(Date.now() - r.ms).toISOString()));
+    };
+    const loadBuckets = async () => {
+      const rows = await api.healthBuckets(machineId, new Date(Date.now() - r.ms), r.bucket!);
+      if (alive) setPoints(rows.map(toPoint));
+    };
+
+    const initial = () => (r.bucket ? loadBuckets() : loadRaw(new Date(Date.now() - r.ms))).catch(() => undefined);
+    const unsubOpen = onOpenChange((open) => open && void initial());
+    const unsub = subscribe((msg) => {
+      if (msg.type === 'health' && msg.machineId === machineId) {
+        const { type: _t, ...h } = msg;
+        setLatest(h as HealthResult);
+        if (!r.bucket) {
+          // The socket carries only the newest row of each scoring pass; fetch the rest.
+          const from = lastTs.current ? new Date(Date.parse(lastTs.current) + 1) : new Date(Date.now() - r.ms);
+          void loadRaw(from).catch(() => undefined);
+        }
+      } else if (msg.type === 'alert' && msg.machineId === machineId && msg.event === 'resolved' && msg.alert.resolvedReason === 'reset') {
+        setLatest(null);
+      }
+    });
+    const t = r.bucket ? window.setInterval(() => void loadBuckets().catch(() => undefined), 15_000) : undefined;
+    return () => {
+      alive = false;
+      unsubOpen();
+      unsub();
+      if (t) window.clearInterval(t);
+    };
+  }, [machineId, range]);
+
+  return { points, latest };
+}
+
+// ---- alerts ------------------------------------------------------------------------------
+
+const OPEN: AlertStatus[] = ['active', 'acknowledged'];
+
+/** Alerts filtered by status/machine, kept current from WS alert events. */
+export function useAlerts(statuses: AlertStatus[] = OPEN, machineId?: number, limit = 200) {
+  const [alerts, setAlerts] = useState<Alert[] | null>(null);
+  const key = statuses.join(',');
+
+  const reload = useCallback(() => {
+    api
+      .alerts(key.split(',') as AlertStatus[], machineId, limit)
+      .then(setAlerts)
+      .catch(() => undefined);
+  }, [key, machineId, limit]);
+
+  useEffect(() => {
+    const unsubOpen = onOpenChange((open) => open && reload());
+    const unsub = subscribe((msg) => {
+      if (msg.type !== 'alert' || (machineId && msg.machineId !== machineId)) return;
+      const a = msg.alert;
+      const wanted = key.split(',').includes(a.status);
+      setAlerts((prev) => {
+        if (!prev) return prev;
+        const rest = prev.filter((x) => x.id !== a.id);
+        return wanted ? [a, ...rest].sort((x, y) => y.raisedAt.localeCompare(x.raisedAt)) : rest;
+      });
+    });
+    return () => {
+      unsubOpen();
+      unsub();
+    };
+  }, [key, machineId, reload]);
+
+  return { alerts, reload };
+}
+
+/** Alerts overlapping a time range, for chart markers. */
+export function useMachineAlerts(machineId: number, fromMs: number) {
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      api
+        .machineAlerts(machineId, new Date(Date.now() - fromMs))
+        .then((a) => alive && setAlerts(a))
+        .catch(() => undefined);
+    load();
+    const unsub = subscribe((msg) => {
+      if (msg.type === 'alert' && msg.machineId === machineId) void load();
+    });
+    return () => {
+      alive = false;
+      unsub();
+    };
+  }, [machineId, fromMs]);
+  return alerts;
+}
+
+/** Machine id -> name, for alert tables and toasts. */
+export function useMachineNames(): Record<number, string> {
+  const [names, setNames] = useState<Record<number, string>>({});
+  useEffect(() => {
+    api
+      .fleet()
+      .then((m) => setNames(Object.fromEntries(m.map((x) => [x.id, x.name]))))
+      .catch(() => undefined);
+  }, []);
+  return names;
+}

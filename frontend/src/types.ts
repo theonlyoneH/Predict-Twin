@@ -97,18 +97,39 @@ export const SENSORS: SensorMeta[] = [
   { key: 'rpm', label: 'Speed', unit: 'rpm', digits: 0 },
 ];
 
-/** Plant alarm limit for one sensor, served by GET /api/config/limits. */
+/** Plant alarm limit for one sensor, from GET /api/config/limits (same file the alert engine uses). */
 export interface SensorLimit {
   op: '>' | '<';
   value: number;
+  clear: number;
+  unit: string;
   note: string;
 }
 export type Limits = Partial<Record<SensorKey, SensorLimit>>;
 
-/** Phase-1 values, used only until /api/config/limits has loaded. */
-export const FALLBACK_LIMITS: Limits = {
-  temperature: { op: '>', value: 75, note: 'alarm 75 °C' },
-  vibration: { op: '>', value: 7.1, note: 'ISO 10816 7.1' },
-  current: { op: '>', value: 15, note: 'alarm 15 A' },
-  rpm: { op: '<', value: 1445, note: 'alarm 1445 rpm' },
+export interface LimitsConfig {
+  sensors: Record<SensorKey, SensorLimit>;
+  ai: { healthLow: number; healthLowClear: number; healthCritical: number; healthCriticalClear: number; riskHigh: number; riskHighClear: number };
+}
+
+/** One downsampled health bucket (GET /health?bucket=). */
+export interface HealthBucket {
+  ts: string;
+  healthPct: number | null;
+  healthMin: number | null;
+  failureRisk: number | null;
+  earlyWarning: boolean | null;
+  ifHealth: number | null;
+}
+
+/** Health bands used everywhere: colour + icon + label, never colour alone. */
+export type Band = 'good' | 'warning' | 'critical';
+export function healthBand(h: number | null | undefined): Band | null {
+  if (h == null) return null;
+  return h >= 80 ? 'good' : h >= 40 ? 'warning' : 'critical';
+}
+export const BAND_LABEL: Record<Band, { icon: string; label: string }> = {
+  good: { icon: '✓', label: 'Healthy' },
+  warning: { icon: '▲', label: 'Degraded' },
+  critical: { icon: '✕', label: 'Critical' },
 };
