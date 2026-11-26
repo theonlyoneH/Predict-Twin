@@ -109,3 +109,44 @@ def test_v1_fallback(tmp_path):
     last = body["results"][-1]
     assert last["contributions"] is None and last["md_score"] is None
     assert 0 <= last["health_pct"] <= 100
+
+
+def test_unknown_profile_is_untrained(client):
+    p = _payload(40)
+    p.update(machine="PI9", profile="raspberry-pi-4b")
+    body = client.post("/score", json=p).json()
+    assert body["status"] == "untrained" and body["results"] == []
+
+
+def _pi_rows(n=1200, seed=1, fan_ok=True):
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    load = np.clip(np.repeat(rng.choice([5, 25, 50, 75, 100], n // 60 + 1), 60)[:n] + rng.normal(0, 3, n), 0, 100)
+    load1 = pd.Series(load).ewm(span=60).mean().to_numpy() / 25
+    freq = np.where(load > 20, 1800, 600) + rng.normal(0, 5, n)
+    temp = 40 + (0.25 if fan_ok else 0.45) * load1 * 25 + rng.normal(0, 0.4, n)
+    ts = pd.date_range("2026-01-01", periods=n, freq="1s", tz="UTC")
+    return [{"ts": t.isoformat(), "cpu_temp": a, "load_1m": b, "cpu_load": c, "cpu_freq": d} for t, a, b, c, d in zip(ts, temp, load1, load, freq)]
+
+
+def test_train_then_score_new_machine(model_dir):
+    c = TestClient(create_app(model_dir=model_dir))
+    feats = ["cpu_temp", "load_1m", "cpu_load", "cpu_freq"]
+    res = {"target": "cpu_temp", "inputs": ["load_1m", "cpu_load", "cpu_freq"], "name": "temp_excess"}
+    r = c.post("/train", json={"machine": "PI9", "features": feats, "residual": res, "readings": _pi_rows()})
+    assert r.status_code == 200, r.text
+    rep = r.json()["report"]
+    assert rep["holdout_samples_below_80"] == 0
+    assert (model_dir / "PI9.joblib").exists()
+
+    healthy = c.post("/score", json={"machine": "PI9", "profile": "raspberry-pi-4b", "readings": _pi_rows(300, seed=5)}).json()
+    assert healthy["status"] == "ready"
+    assert healthy["results"][-1]["health_pct"] > 90
+    assert "temp_excess" in healthy["results"][-1]["contributions"]
+    hot = c.post("/score", json={"machine": "PI9", "profile": "raspberry-pi-4b", "readings": _pi_rows(300, seed=5, fan_ok=False)}).json()
+    assert hot["results"][-1]["health_pct"] < healthy["results"][-1]["health_pct"] - 20
+
+
+def test_train_validation(client):
+    assert client.post("/train", json={"machine": "X", "features": ["a"], "readings": [{"ts": "2026-01-01T00:00:00Z", "a": 1}]}).status_code == 422

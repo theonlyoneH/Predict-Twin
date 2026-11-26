@@ -2,34 +2,42 @@
 
     cd ml && .venv/Scripts/python -m uvicorn service.app:app --port 8000
 
-Contract v2 (POST /score):
-    request  {"machine": "M1", "speed_factor": 51840, "readings": [{"ts", "temperature", "vibration", "current", "rpm"}, ...]}
-    response {"model_version": "v2", "results": [{ts, anomaly_score, if_health, early_warning, md_score,
-              health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s"}}
+POST /score (contract v2, any sensor set)
+    request  {"machine": "M1", "profile": "pump", "features": [...], "speed_factor": 51840,
+              "readings": [{"ts": ..., "<feature>": <number>, ...}, ...]}
+    response {"status": "ready", "model_version": "v2", "results": [{ts, anomaly_score, if_health, early_warning,
+              md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s"}}
+    or       {"status": "untrained", "model_version": null, "results": [], ...} when the machine has no model yet.
 
-Smoothing and failure risk depend on recent history, so send a window of
-consecutive readings (e.g. the last 5 minutes). Rows flagged `warmup` do not
-have a full smoothing window behind them yet; callers should not store them.
+POST /train {"machine": "PI1", "features": [...], "residual": {...} | null, "readings": [...healthy rows...]}
+    fits IF + Mahalanobis on the machine's own healthy data (no failure labels), saves models/<machine>.joblib.
 
-Model lookup per request: models/{machine}_v2.joblib if it exists, else MODEL_PATH
-(default models/model_v2.joblib), else models/model_v1.joblib. Loaded models are
-cached and reloaded when the file changes on disk.
+Model lookup: models/<machine>.joblib (trained via /train) -> models/<machine>_v2.joblib ->
+for the pump profile (or requests without a profile) MODEL_PATH / models/model_v2.joblib / model_v1.joblib.
+Other profiles without their own model are "untrained". Models are cached and reloaded when the file changes.
 """
 from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from predict_twin_ml.scoring import FEATURES, load_bundle, score_v2
+from predict_twin_ml.scoring import FEATURES, fit_unsupervised, load_bundle, save_bundle, score_v2
 
 ML_DIR = Path(__file__).resolve().parents[1]
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$")
+
+
+def _file_name(machine: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", machine)
 
 
 class ModelRegistry:
@@ -39,18 +47,24 @@ class ModelRegistry:
         self._cache: dict[Path, tuple[float, dict]] = {}
         self._lock = threading.Lock()
 
-    def path_for(self, machine: str | None) -> Path:
+    def path_for(self, machine: str | None, profile: str | None = None) -> Path | None:
+        """Model file for a machine, or None if it has none (non-pump profile, not trained yet)."""
         if machine:
-            p = self.model_dir / f"{machine}_v2.joblib"
-            if p.exists():
-                return p
+            for name in (f"{_file_name(machine)}.joblib", f"{_file_name(machine)}_v2.joblib"):
+                p = self.model_dir / name
+                if p.exists():
+                    return p
+        if profile not in (None, "", "pump"):
+            return None
         for p in (self.default_path, self.model_dir / "model_v2.joblib", self.model_dir / "model_v1.joblib"):
             if p is not None and p.exists():
                 return p
-        raise FileNotFoundError(f"no model found in {self.model_dir}")
+        return None
 
-    def get(self, machine: str | None) -> tuple[Path, dict]:
-        path = self.path_for(machine)
+    def get(self, machine: str | None, profile: str | None = None) -> tuple[Path, dict] | None:
+        path = self.path_for(machine, profile)
+        if path is None:
+            return None
         mtime = path.stat().st_mtime
         with self._lock:
             hit = self._cache.get(path)
@@ -65,36 +79,65 @@ class ModelRegistry:
                     "path": p.name,
                     "version": b.get("version"),
                     "trained_at": b.get("trained_at"),
+                    "features": b.get("features"),
                     "md_mode": (b.get("md_calib") or {}).get("mode"),
                 }
                 for p, (_, b) in self._cache.items()
             ]
 
 
-class Reading(BaseModel):
-    ts: datetime
-    temperature: float
-    vibration: float
-    current: float
-    rpm: float
+def _check_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    prev = None
+    for i, r in enumerate(rows):
+        if "ts" not in r:
+            raise ValueError(f"readings[{i}] has no ts")
+        ts = pd.Timestamp(r["ts"])
+        if prev is not None and ts < prev:
+            raise ValueError("readings must be sorted by ts (ascending)")
+        prev = ts
+        clean = {"ts": ts}
+        for k, v in r.items():
+            if k == "ts":
+                continue
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"readings[{i}].{k} is not a finite number") from None
+            if not math.isfinite(f):
+                raise ValueError(f"readings[{i}].{k} is not a finite number")
+            clean[k] = f
+        out.append(clean)
+    return out
 
 
 class ScoreRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     machine: str | None = None
-    machine_id: int | None = None  # v1 field, accepted and echoed
+    machine_id: int | None = None
+    profile: str | None = None
+    features: list[str] | None = None
     speed_factor: float | None = Field(None, gt=0)
     sample_period_s: float = Field(1.0, gt=0)
-    readings: list[Reading] = Field(min_length=1, max_length=20_000)
+    readings: list[dict[str, Any]] = Field(min_length=1, max_length=20_000)
 
     @model_validator(mode="after")
     def _check(self):
-        for i, r in enumerate(self.readings):
-            for f in FEATURES:
-                if not math.isfinite(getattr(r, f)):
-                    raise ValueError(f"readings[{i}].{f} is not a finite number")
-        ts = [r.ts for r in self.readings]
-        if any(b < a for a, b in zip(ts, ts[1:])):
-            raise ValueError("readings must be sorted by ts (ascending)")
+        self.readings = _check_rows(self.readings)
+        return self
+
+
+class TrainRequest(BaseModel):
+    machine: str
+    features: list[str] = Field(min_length=1, max_length=64)
+    residual: dict[str, Any] | None = None
+    readings: list[dict[str, Any]] = Field(min_length=300, max_length=200_000)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if not SAFE_NAME.match(self.machine):
+            raise ValueError("machine name must be letters/digits/space/-/_")
+        self.readings = _check_rows(self.readings)
         return self
 
 
@@ -117,9 +160,10 @@ class Latest(BaseModel):
 
 
 class ScoreResponse(BaseModel):
+    status: str = "ready"
     machine: str | None
     machine_id: int | None
-    model_version: str
+    model_version: str | None
     results: list[ScoreResult]
     latest: Latest
 
@@ -137,30 +181,28 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
     app = FastAPI(title="Predict-Twin scoring", version="2")
     app.state.registry = registry
 
-    # Load the default model at start so a missing model fails fast and /health shows it.
-    try:
-        registry.get(None)
-    except FileNotFoundError as e:
-        print(f"[scorer] warning: {e}")
+    if registry.get(None) is None:
+        print(f"[scorer] warning: no default pump model in {model_dir}")
 
     @app.get("/health")
     def health() -> dict:
-        try:
-            default = registry.path_for(None).name
-        except FileNotFoundError:
-            default = None
-        return {"status": "ok", "default_model": default, "features": FEATURES, "models": registry.loaded()}
+        p = registry.path_for(None)
+        return {"status": "ok", "default_model": p.name if p else None, "features": FEATURES, "models": registry.loaded()}
 
     @app.post("/score", response_model=ScoreResponse)
     def score(req: ScoreRequest) -> ScoreResponse:
-        try:
-            _, bundle = registry.get(req.machine)
-        except FileNotFoundError as e:
-            raise HTTPException(503, str(e)) from e
-        df = pd.DataFrame([r.model_dump() for r in req.readings])
+        hit = registry.get(req.machine, req.profile)
+        if hit is None:
+            return ScoreResponse(status="untrained", machine=req.machine, machine_id=req.machine_id, model_version=None, results=[],
+                                 latest=Latest(ttf_wall_s=None, ttf_real_s=None))
+        _, bundle = hit
+        df = pd.DataFrame(req.readings)
+        missing = [f for f in bundle["features"] if f not in df]
+        if missing:
+            raise HTTPException(422, f"readings are missing model features {missing}")
         out = score_v2(bundle, df, speed_factor=req.speed_factor, sample_period_s=req.sample_period_s)
         win = int(bundle.get("smoothing_s") or 30)
-        feats = bundle["features"]
+        feats = bundle.get("model_features") or bundle["features"]
         contrib, dev, md = out["contributions"], out["deviation_sigma"], out["md_score"]
         results = [
             ScoreResult(
@@ -184,6 +226,21 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
             results=results,
             latest=Latest(ttf_wall_s=_f(out["ttf_wall_s"]), ttf_real_s=_f(out["ttf_real_s"])),
         )
+
+    @app.post("/train")
+    def train(req: TrainRequest) -> dict:
+        df = pd.DataFrame(req.readings)
+        missing = [f for f in req.features if f not in df]
+        if missing:
+            raise HTTPException(422, f"readings are missing features {missing}")
+        version = f"local-{datetime.now().strftime('%Y%m%d-%H%M')}"
+        try:
+            bundle, report = fit_unsupervised(df, req.features, residual=req.residual, version=version)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        path = registry.model_dir / f"{_file_name(req.machine)}.joblib"
+        save_bundle(path, bundle)
+        return {"ok": True, "machine": req.machine, "model_version": version, "path": path.name, "report": report}
 
     return app
 

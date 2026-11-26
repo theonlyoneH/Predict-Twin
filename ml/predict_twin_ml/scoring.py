@@ -279,6 +279,10 @@ def md_health(d_smoothed: np.ndarray, md_calib: dict) -> np.ndarray:
         excess = np.clip(np.asarray(d_smoothed, dtype=float) - md_calib.get("d_env", 0.0), 0, None)
         wear = np.interp(excess, md_calib["curve_x"], md_calib["curve_y"])
         return 100 * (1 - np.clip(wear, 0, 1))
+    if md_calib["mode"] == "envelope":
+        env, hi = md_calib["d_env"], md_calib["d_p99_failed"]
+        d = np.maximum(np.asarray(d_smoothed, dtype=float), env)
+        return 100 * np.clip((hi - d) / (hi - env), 0, 1)
     lo, hi = md_calib["d_p50_normal"], md_calib["d_p99_failed"]
     return 100 * np.clip((hi - d_smoothed) / (hi - lo), 0, 1)
 
@@ -374,7 +378,9 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
     md_score, health_pct, failure_risk, contributions (n x 4) and deviation_sigma (n x 4)
     (md_score/contributions/deviation_sigma are None for v1), plus scalars ttf_wall_s, ttf_real_s.
     """
-    feats = bundle["features"]
+    if bundle.get("residual"):
+        df = _residual_frame(df, bundle["residual"])
+    feats = bundle.get("model_features") or bundle["features"]
     win = int(bundle.get("smoothing_s") or SMOOTH_WINDOW)
     X = _features(df, feats)
     # v1 scalers were fitted on a DataFrame; give them one so sklearn doesn't warn.
@@ -426,3 +432,113 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
         "ttf_wall_s": ttf_wall,
         "ttf_real_s": ttf_real,
     }
+
+
+# =================================================================================
+# Unsupervised training for any machine (no failure labels): POST /train
+# =================================================================================
+#
+# A new machine only has healthy data. We fit the same two signals as v2 on its own
+# sensors and calibrate the "failed" end heuristically from the healthy spread:
+#   * IF: s_anom = s_p99.9 + 3 * (s_p99.9 - s_p50)            (IF health 0 % there)
+#   * MD "envelope" mapping: 100 % inside the healthy envelope (p99.9 of healthy d),
+#     falling linearly to 0 % at d_fail = 3 * d_env.
+# Optional load-aware residual (Raspberry Pi): learn target ~ poly2(inputs) on healthy data
+# and feed (target - expected) to the models instead of the raw target, so "hot because busy"
+# is normal and "hot for this load" is not.
+
+def _residual_frame(df: pd.DataFrame, residual: dict | None) -> pd.DataFrame:
+    if not residual:
+        return df
+    out = df.copy()
+    x = out[residual["inputs"]].to_numpy(dtype=float)
+    out[residual["name"]] = out[residual["target"]].to_numpy(dtype=float) - residual["model"].predict(x)
+    return out
+
+
+def model_features(bundle: dict) -> list[str]:
+    """Columns the scaler/IF/MD were fitted on (residual replaces its target)."""
+    return bundle.get("model_features") or bundle["features"]
+
+
+def fit_unsupervised(
+    healthy: pd.DataFrame,
+    features: list[str],
+    *,
+    residual: dict | None = None,
+    holdout_frac: float = 0.2,
+    n_estimators: int = 200,
+    random_state: int = 42,
+    version: str = "v2-local",
+    smoothing_s: int = 30,
+) -> tuple[dict, dict]:
+    """Train on healthy rows only. Returns (bundle, report). Rows must be time-ordered."""
+    from sklearn.covariance import LedoitWolf
+    from sklearn.linear_model import Ridge
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import PolynomialFeatures
+
+    df = healthy.dropna(subset=features).reset_index(drop=True)
+    if len(df) < 300:
+        raise ValueError(f"need at least 300 healthy rows, got {len(df)}")
+    n_hold = int(len(df) * holdout_frac)
+    train, hold = df.iloc[: len(df) - n_hold], df.iloc[len(df) - n_hold :]
+
+    res_cfg = None
+    feats = list(features)
+    if residual and residual.get("target") in features and all(i in df for i in residual.get("inputs", [])):
+        reg = make_pipeline(PolynomialFeatures(2), StandardScaler(), Ridge(alpha=1.0))
+        reg.fit(train[residual["inputs"]].to_numpy(dtype=float), train[residual["target"]].to_numpy(dtype=float))
+        res_cfg = {"target": residual["target"], "inputs": list(residual["inputs"]), "name": residual.get("name", "residual"), "model": reg}
+        feats = [res_cfg["name"]] + [f for f in features if f != residual["target"]]
+    train = _residual_frame(train, res_cfg)
+    hold = _residual_frame(hold, res_cfg)
+
+    X = train[feats].to_numpy(dtype=float)
+    scaler = StandardScaler().fit(X)
+    Z = scaler.transform(X)
+    iforest = IsolationForest(n_estimators=n_estimators, contamination="auto", random_state=random_state).fit(Z)
+    lw = LedoitWolf().fit(Z)
+    bundle: dict = {
+        "version": version,
+        "features": list(features),
+        "model_features": feats,
+        "residual": res_cfg,
+        "scaler": scaler,
+        "iforest": iforest,
+        "md": {"mean": lw.location_, "precision": lw.precision_},
+        **V2_DEFAULTS,
+        "smoothing_s": smoothing_s,
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+        "trained_rows": int(len(train)),
+        "unsupervised": True,
+    }
+    s = _rolling_median(-iforest.score_samples(Z), smoothing_s)
+    p50, p999 = float(np.percentile(s, 50)), float(np.percentile(s, 99.9))
+    bundle["if_calib"] = {"s_p50_normal": p50, "s_p99_anom": p999 + 3 * max(p999 - p50, 1e-6)}
+    d = _rolling_median(_md_parts(bundle, X)[2], smoothing_s)
+    d_env = float(np.percentile(d, 99.9))
+    bundle["md_calib"] = {
+        "mode": "envelope",
+        "d_p50_normal": float(np.percentile(d, 50)),
+        "d_env": d_env,
+        "d_p99_failed": 3 * d_env,
+        "iso": None,
+    }
+
+    report = {"rows_train": int(len(train)), "rows_holdout": int(len(hold)), "features": feats}
+    if len(hold) >= smoothing_s * 2:
+        sc = score_v2(bundle, hold)
+        h = sc["health_pct"][smoothing_s:]
+        report.update(
+            {
+                "holdout_health_p5": float(np.percentile(h, 5)),
+                "holdout_health_min": float(h.min()),
+                "holdout_samples_below_80": int((h < 80).sum()),
+                "holdout_early_warning_samples": int(sc["early_warning"][smoothing_s:].sum()),
+            }
+        )
+    if res_cfg:
+        r = train[res_cfg["name"]].to_numpy()
+        report["residual_std"] = float(np.std(r))
+    return bundle, report
