@@ -1,13 +1,17 @@
 /**
- * OPC UA client for one machine.
+ * OPC UA client for every enabled machine on one server.
  *
- * Subscribes to the four sensor nodes (plus Mode/SpeedFactor), merges the
- * four values that share a source-timestamp second into one row, and emits
- *   'reading' (LiveReading)  - once per merged row
- *   'status'  (OpcStatus)    - on connect/disconnect and mode/speed changes
+ * One session and one subscription carry the monitored items of all machines.
+ * Sensor updates go through the pure Merger (keyed by machine + second), and
+ * the client emits
+ *   'reading' (LiveReading)    - once per merged row
+ *   'status'  (MachineStatus)  - when a machine's mode/speed/availability or
+ *                                the global connection state changes
  *
  * Reconnects forever (maxRetry: -1); node-opcua restores the session and
- * subscription on its own after a reconnect.
+ * subscription on its own after a reconnect. A machine whose nodes are missing
+ * on the server is logged once and marked available = false; it never
+ * crashes the client.
  */
 import { EventEmitter } from 'node:events';
 import {
@@ -23,10 +27,9 @@ import {
   StatusCode,
   TimestampsToReturn,
 } from 'node-opcua';
-import type { LiveReading, OpcStatus } from './types';
+import { Merger, SENSORS, type MergedRow, type Sensor } from './merge';
+import type { LiveReading, MachineStatus, ScorerState } from './types';
 
-const SENSORS = ['temperature', 'vibration', 'current', 'rpm'] as const;
-type Sensor = (typeof SENSORS)[number];
 const BROWSE_NAME: Record<Sensor, string> = {
   temperature: 'Temperature',
   vibration: 'Vibration',
@@ -34,40 +37,48 @@ const BROWSE_NAME: Record<Sensor, string> = {
   rpm: 'RPM',
 };
 
-/** A bucket that hasn't collected all four values within this window is flushed with forward-filled gaps. */
-const BUCKET_TIMEOUT_MS = 2500;
-
-interface Bucket {
-  sec: number;
-  values: Partial<Record<Sensor, number | null>>;
-  quality: number;
-  firstSeen: number;
+export interface FleetMachine {
+  id: number;
+  name: string;
+  /** OPC UA browse prefix, e.g. "M1" -> ns=1;s=M1.Temperature */
+  opcPrefix: string;
 }
 
 /** OPC UA StatusCode -> 0 good, 1 uncertain, 2 bad (top two bits of the code). */
-function severity(sc: StatusCode | undefined): number {
+export function severity(sc: StatusCode | undefined): number {
   if (!sc) return 0;
   const s = (sc.value >>> 30) & 0x3;
   return s === 0 ? 0 : s === 1 ? 1 : 2;
 }
 
-export class OpcMachineClient extends EventEmitter {
+interface MachineState {
+  machine: FleetMachine;
+  available: boolean;
+  mode: string | null;
+  speedFactor: number | null;
+  wear: number | null;
+  lastReadingAt: string | null;
+}
+
+export class OpcFleetClient extends EventEmitter {
   private client: OPCUAClient;
   private session: ClientSession | null = null;
   private subscription: ClientSubscription | null = null;
-  private buckets = new Map<number, Bucket>();
-  private lastKnown: Partial<Record<Sensor, number | null>> = {};
+  private merger = new Merger();
   private flushTimer: NodeJS.Timeout | null = null;
   private stopped = false;
-  private status: OpcStatus;
+  private connected = false;
+  private scorer: ScorerState = 'unknown';
+  private machines = new Map<number, MachineState>();
 
   constructor(
     private readonly endpoint: string,
-    private readonly machinePrefix: string,
-    private readonly machineId: number,
+    machines: FleetMachine[],
   ) {
     super();
-    this.status = { connected: false, endpoint, mode: null, speedFactor: null, wear: null, lastReadingAt: null };
+    for (const m of machines) {
+      this.machines.set(m.id, { machine: m, available: true, mode: null, speedFactor: null, wear: null, lastReadingAt: null });
+    }
     this.client = OPCUAClient.create({
       applicationName: 'PredictTwinBackend',
       endpointMustExist: false,
@@ -82,58 +93,118 @@ export class OpcMachineClient extends EventEmitter {
     );
     this.client.on('connection_lost', () => {
       console.warn('[opc] connection lost - reconnecting');
-      this.setStatus({ connected: false });
+      this.setConnected(false);
     });
     this.client.on('connection_reestablished', () => {
       console.log('[opc] connection re-established');
-      this.setStatus({ connected: true });
+      this.setConnected(true);
     });
   }
 
-  node(name: string): string {
-    return `ns=1;s=${this.machinePrefix}.${name}`;
+  // ---- status ----------------------------------------------------------------
+
+  machineIds(): number[] {
+    return [...this.machines.keys()];
   }
 
-  getStatus(): OpcStatus {
-    return { ...this.status };
+  has(machineId: number): boolean {
+    return this.machines.has(machineId);
+  }
+
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  getEndpoint(): string {
+    return this.endpoint;
+  }
+
+  getStatus(machineId: number): MachineStatus | null {
+    const s = this.machines.get(machineId);
+    if (!s) return null;
+    return {
+      machineId,
+      name: s.machine.name,
+      available: s.available,
+      connected: this.connected,
+      endpoint: this.endpoint,
+      mode: s.mode,
+      speedFactor: s.speedFactor,
+      wear: s.wear,
+      lastReadingAt: s.lastReadingAt,
+      scorer: this.scorer,
+    };
+  }
+
+  allStatuses(): MachineStatus[] {
+    return this.machineIds().map((id) => this.getStatus(id)!);
+  }
+
+  /** Scorer health is owned by the scoring worker; repeated in every machine status. */
+  setScorerState(state: ScorerState): void {
+    if (state === this.scorer) return;
+    this.scorer = state;
+    for (const id of this.machineIds()) this.emitStatus(id);
+  }
+
+  // ---- lifecycle ---------------------------------------------------------------
+
+  private node(m: FleetMachine, name: string): string {
+    return `ns=1;s=${m.opcPrefix}.${name}`;
   }
 
   async start(): Promise<void> {
     await this.client.connect(this.endpoint); // retries forever until the server is up
     this.session = await this.client.createSession();
-    this.session.on('session_closed', () => this.setStatus({ connected: false }));
+    this.session.on('session_closed', () => this.setConnected(false));
     console.log(`[opc] session open on ${this.endpoint}`);
+
+    // Find machines whose nodes don't exist (e.g. in the DB but not in machines.json).
+    const states = [...this.machines.values()];
+    const probes = await this.session.read(
+      states.map((s) => ({ nodeId: this.node(s.machine, 'Mode'), attributeId: AttributeIds.Value })),
+    );
+    probes.forEach((dv, i) => {
+      const ok = severity(dv.statusCode) === 0;
+      states[i].available = ok;
+      if (!ok) console.warn(`[opc] machine ${states[i].machine.name}: nodes not found on server (${dv.statusCode.name}), marked unavailable`);
+    });
 
     this.subscription = ClientSubscription.create(this.session, {
       requestedPublishingInterval: 1000,
       requestedLifetimeCount: 600,
       requestedMaxKeepAliveCount: 10,
-      maxNotificationsPerPublish: 100,
+      maxNotificationsPerPublish: 1000,
       publishingEnabled: true,
       priority: 10,
     });
 
-    const monitor = (browseName: string, samplingInterval: number, onChange: (dv: DataValue) => void) => {
-      const item = ClientMonitoredItem.create(
-        this.subscription!,
-        { nodeId: this.node(browseName), attributeId: AttributeIds.Value },
-        { samplingInterval, discardOldest: true, queueSize: 10 },
-        TimestampsToReturn.Both,
-      );
-      item.on('changed', onChange);
-      item.on('err', (msg: string) => console.error(`[opc] monitored item ${browseName}: ${msg}`));
-    };
+    for (const s of states) {
+      if (!s.available) continue;
+      const m = s.machine;
+      const monitor = (browseName: string, samplingInterval: number, onChange: (dv: DataValue) => void) => {
+        const item = ClientMonitoredItem.create(
+          this.subscription!,
+          { nodeId: this.node(m, browseName), attributeId: AttributeIds.Value },
+          { samplingInterval, discardOldest: true, queueSize: 10 },
+          TimestampsToReturn.Both,
+        );
+        item.on('changed', onChange);
+        item.on('err', (msg: string) => console.error(`[opc] ${m.name}.${browseName}: ${msg}`));
+      };
+      for (const sensor of SENSORS) monitor(BROWSE_NAME[sensor], 1000, (dv) => this.onSensor(m.id, sensor, dv));
+      monitor('Mode', 500, (dv) => this.patch(m.id, { mode: dv.value?.value ?? null }));
+      monitor('SpeedFactor', 500, (dv) => this.patch(m.id, { speedFactor: dv.value?.value ?? null }));
+      // Ground truth is optional: a real machine (or older simulator) won't have it.
+      monitor('Sim.Wear', 500, (dv) => {
+        s.wear = severity(dv.statusCode) === 0 ? (dv.value?.value ?? null) : null;
+      });
+    }
 
-    for (const s of SENSORS) monitor(BROWSE_NAME[s], 1000, (dv) => this.onSensor(s, dv));
-    monitor('Mode', 500, (dv) => this.setStatus({ mode: dv.value?.value ?? null }));
-    monitor('SpeedFactor', 500, (dv) => this.setStatus({ speedFactor: dv.value?.value ?? null }));
-    // Ground truth is optional: a real machine (or older simulator) won't have it.
-    monitor('Sim.Wear', 500, (dv) => {
-      this.status.wear = severity(dv.statusCode) === 0 ? (dv.value?.value ?? null) : null;
-    });
-
-    this.flushTimer = setInterval(() => this.flushStale(), 500);
-    this.setStatus({ connected: true });
+    this.flushTimer = setInterval(() => {
+      for (const row of this.merger.flushStale()) this.emitRow(row);
+    }, 500);
+    this.setConnected(true);
   }
 
   async stop(): Promise<void> {
@@ -149,102 +220,91 @@ export class OpcMachineClient extends EventEmitter {
 
   // ---- writes (used by the REST control routes) ----------------------------
 
-  private requireSession(): ClientSession {
-    if (!this.session || !this.status.connected) throw new OpcUnavailableError();
-    return this.session;
+  private requireMachine(machineId: number): { session: ClientSession; m: FleetMachine } {
+    const s = this.machines.get(machineId);
+    if (!s) throw new OpcUnavailableError('machine has no OPC UA connection configured');
+    if (!this.session || !this.connected) throw new OpcUnavailableError();
+    if (!s.available) throw new OpcUnavailableError(`machine ${s.machine.name} is not available on the OPC UA server`);
+    return { session: this.session, m: s.machine };
   }
 
-  async setMode(mode: string): Promise<void> {
-    const sc = await this.requireSession().write({
-      nodeId: this.node('Mode'),
+  async setMode(machineId: number, mode: string): Promise<void> {
+    const { session, m } = this.requireMachine(machineId);
+    const sc = await session.write({
+      nodeId: this.node(m, 'Mode'),
       attributeId: AttributeIds.Value,
       value: { value: { dataType: DataType.String, value: mode } },
     });
-    if (severity(sc) !== 0) throw new Error(`write Mode failed: ${sc.toString()}`);
+    if (severity(sc) !== 0) throw new Error(`write ${m.name}.Mode failed: ${sc.toString()}`);
   }
 
-  async setSpeedFactor(speedFactor: number): Promise<void> {
-    const sc = await this.requireSession().write({
-      nodeId: this.node('SpeedFactor'),
+  async setSpeedFactor(machineId: number, speedFactor: number): Promise<void> {
+    const { session, m } = this.requireMachine(machineId);
+    const sc = await session.write({
+      nodeId: this.node(m, 'SpeedFactor'),
       attributeId: AttributeIds.Value,
       value: { value: { dataType: DataType.Double, value: speedFactor } },
     });
-    if (severity(sc) !== 0) throw new Error(`write SpeedFactor failed: ${sc.toString()}`);
+    if (severity(sc) !== 0) throw new Error(`write ${m.name}.SpeedFactor failed: ${sc.toString()}`);
   }
 
-  async reset(): Promise<void> {
-    const res = await this.requireSession().call({
-      objectId: `ns=1;s=${this.machinePrefix}`,
-      methodId: this.node('Reset'),
+  async reset(machineId: number): Promise<void> {
+    const { session, m } = this.requireMachine(machineId);
+    const res = await session.call({
+      objectId: `ns=1;s=${m.opcPrefix}`,
+      methodId: this.node(m, 'Reset'),
       inputArguments: [],
     });
-    if (severity(res.statusCode) !== 0) throw new Error(`Reset failed: ${res.statusCode.toString()}`);
+    if (severity(res.statusCode) !== 0) throw new Error(`${m.name}.Reset failed: ${res.statusCode.toString()}`);
+    this.emit('reset', machineId);
   }
 
   // ---- merging ---------------------------------------------------------------
 
-  private onSensor(sensor: Sensor, dv: DataValue): void {
+  private onSensor(machineId: number, sensor: Sensor, dv: DataValue): void {
     if (this.stopped) return;
     const ts = dv.sourceTimestamp ?? dv.serverTimestamp ?? new Date();
-    const sec = Math.floor(ts.getTime() / 1000);
-    let b = this.buckets.get(sec);
-    if (!b) {
-      b = { sec, values: {}, quality: 0, firstSeen: Date.now() };
-      this.buckets.set(sec, b);
-    }
-    const v = dv.value?.value;
-    b.values[sensor] = typeof v === 'number' && Number.isFinite(v) ? v : null;
-    b.quality = Math.max(b.quality, severity(dv.statusCode));
-    if (SENSORS.every((s) => s in b!.values)) this.emitBucket(b);
+    const row = this.merger.push(machineId, sensor, dv.value?.value, severity(dv.statusCode), ts);
+    if (row) this.emitRow(row);
   }
 
-  private flushStale(): void {
-    const now = Date.now();
-    const stale = [...this.buckets.values()]
-      .filter((b) => now - b.firstSeen > BUCKET_TIMEOUT_MS)
-      .sort((a, b) => a.sec - b.sec);
-    for (const b of stale) {
-      for (const s of SENSORS) {
-        if (!(s in b.values)) {
-          b.values[s] = this.lastKnown[s] ?? null;
-          b.quality = Math.max(b.quality, 1); // forward-filled -> uncertain
-        }
-      }
-      this.emitBucket(b);
-    }
-  }
-
-  private emitBucket(b: Bucket): void {
-    this.buckets.delete(b.sec);
-    for (const s of SENSORS) if (b.values[s] != null) this.lastKnown[s] = b.values[s];
+  private emitRow(row: MergedRow): void {
+    const s = this.machines.get(row.machineId);
+    if (!s) return;
     const reading: LiveReading = {
-      machineId: this.machineId,
-      ts: new Date(b.sec * 1000).toISOString(),
-      temperature: b.values.temperature ?? null,
-      vibration: b.values.vibration ?? null,
-      current: b.values.current ?? null,
-      rpm: b.values.rpm ?? null,
-      quality: b.quality,
-      simMode: this.status.mode,
-      simWear: this.status.wear,
+      machineId: row.machineId,
+      ts: new Date(row.sec * 1000).toISOString(),
+      ...row.values,
+      quality: row.quality,
+      simMode: s.mode,
+      simWear: s.wear,
     };
-    this.status.lastReadingAt = reading.ts;
+    s.lastReadingAt = reading.ts;
     this.emit('reading', reading);
   }
 
-  private setStatus(patch: Partial<OpcStatus>): void {
-    const next = { ...this.status, ...patch };
-    const changed =
-      next.connected !== this.status.connected ||
-      next.mode !== this.status.mode ||
-      next.speedFactor !== this.status.speedFactor;
-    this.status = next;
-    if (changed) this.emit('status', this.getStatus());
+  private patch(machineId: number, p: Partial<Pick<MachineState, 'mode' | 'speedFactor'>>): void {
+    const s = this.machines.get(machineId);
+    if (!s) return;
+    const changed = (p.mode !== undefined && p.mode !== s.mode) || (p.speedFactor !== undefined && p.speedFactor !== s.speedFactor);
+    Object.assign(s, p);
+    if (changed) this.emitStatus(machineId);
+  }
+
+  private setConnected(connected: boolean): void {
+    if (connected === this.connected) return;
+    this.connected = connected;
+    for (const id of this.machineIds()) this.emitStatus(id);
+  }
+
+  private emitStatus(machineId: number): void {
+    const st = this.getStatus(machineId);
+    if (st) this.emit('status', st);
   }
 }
 
 export class OpcUnavailableError extends Error {
-  constructor() {
-    super('OPC UA server not connected');
+  constructor(message = 'OPC UA server not connected') {
+    super(message);
   }
 }

@@ -1,16 +1,19 @@
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import type { OpcStatus, WsMessage } from './types';
+import type { WsMessage } from './types';
 
-/** WebSocket endpoint at /ws that broadcasts every merged reading and status change. */
-export function createWsHub(server: Server, getStatus: () => OpcStatus) {
+/**
+ * WebSocket endpoint at /ws. Broadcasts every message to every client; each
+ * message carries machineId so clients filter for the machine(s) they show.
+ */
+export function createWsHub(server: Server, onConnect: () => WsMessage[]) {
   const wss = new WebSocketServer({ server, path: '/ws' });
   const alive = new WeakMap<WebSocket, boolean>();
 
   wss.on('connection', (socket) => {
     alive.set(socket, true);
     socket.on('pong', () => alive.set(socket, true));
-    socket.send(JSON.stringify({ type: 'status', data: getStatus() } satisfies WsMessage));
+    for (const msg of onConnect()) socket.send(JSON.stringify(msg));
   });
 
   // Drop dead clients so broadcast doesn't pile up on half-open sockets.
@@ -37,3 +40,5 @@ export function createWsHub(server: Server, getStatus: () => OpcStatus) {
     close: () => new Promise<void>((resolve) => wss.close(() => resolve())),
   };
 }
+
+export type WsHub = ReturnType<typeof createWsHub>;

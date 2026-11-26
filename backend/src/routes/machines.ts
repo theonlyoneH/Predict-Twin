@@ -1,14 +1,14 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Op } from 'sequelize';
 import { Machine, SensorReading } from '../models';
-import { OpcMachineClient, OpcUnavailableError } from '../opcClient';
+import { OpcFleetClient, OpcUnavailableError } from '../opcClient';
 import type { LiveReading } from '../types';
 
 const MODES = ['normal', 'degrading', 'failed'];
 const DEFAULT_WINDOW_MS = 10 * 60 * 1000;
-const MAX_LIMIT = 50_000;
+export const MAX_LIMIT = 50_000;
 
-function toLive(r: SensorReading): LiveReading {
+export function toLive(r: SensorReading): LiveReading {
   return {
     machineId: r.machineId,
     ts: r.ts.toISOString(),
@@ -22,54 +22,79 @@ function toLive(r: SensorReading): LiveReading {
   };
 }
 
-function parseDate(v: unknown): Date | null {
+export function parseDate(v: unknown): Date | null {
   if (typeof v !== 'string' || v === '') return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-type Handler = (req: Request, res: Response) => Promise<unknown>;
-const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
-/** `clients` maps machines.id -> the OPC client controlling that machine (only M1 in phase 1). */
-export function machinesRouter(clients: Map<number, OpcMachineClient>): Router {
+/** Parse ?from&to (ISO) with a default window ending now. Throws HttpError(400) on bad input. */
+export function parseRange(q: Record<string, unknown>, defaultWindowMs = DEFAULT_WINDOW_MS): { from: Date; to: Date } {
+  if (q.from != null && q.from !== '' && !parseDate(q.from)) throw new HttpError(400, '`from` is not a valid ISO timestamp');
+  if (q.to != null && q.to !== '' && !parseDate(q.to)) throw new HttpError(400, '`to` is not a valid ISO timestamp');
+  const to = parseDate(q.to) ?? new Date();
+  const from = parseDate(q.from) ?? new Date(to.getTime() - defaultWindowMs);
+  if (from > to) throw new HttpError(400, '`from` must be before `to`');
+  return { from, to };
+}
+
+export function parseLimit(v: unknown, d = 5000): number {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? Math.min(n, MAX_LIMIT) : d;
+}
+
+type Handler = (req: Request, res: Response) => Promise<unknown>;
+export const wrap = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => fn(req, res).catch(next);
+
+/** Express param handler: validates :id, attaches res.locals.machine. */
+export function machineParam(req: Request, res: Response, next: NextFunction, raw: string): void {
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'invalid machine id' });
+    return;
+  }
+  Machine.findByPk(id)
+    .then((m) => {
+      if (!m) return res.status(404).json({ error: `machine ${id} not found` });
+      res.locals.machine = m;
+      next();
+    })
+    .catch(next);
+}
+
+export interface MachineRouterHooks {
+  /** Extra per-machine routes (health, alerts) mounted on the same router. */
+  extend?: (router: Router) => void;
+}
+
+export function machinesRouter(fleet: OpcFleetClient, hooks: MachineRouterHooks = {}): Router {
   const router = Router();
+  router.param('id', machineParam);
 
   router.get(
     '/',
     wrap(async (_req, res) => {
       const machines = await Machine.findAll({ order: [['id', 'ASC']] });
-      res.json(
-        machines.map((m) => ({
-          ...m.toJSON(),
-          live: clients.get(m.id)?.getStatus() ?? null,
-        })),
-      );
+      res.json(machines.map((m) => ({ ...m.toJSON(), live: fleet.getStatus(m.id) })));
     }),
   );
-
-  // Validates :id and attaches the machine for the routes below.
-  router.param('id', (req, res, next, raw) => {
-    const id = Number(raw);
-    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'invalid machine id' });
-    Machine.findByPk(id)
-      .then((m) => {
-        if (!m) return res.status(404).json({ error: `machine ${id} not found` });
-        res.locals.machine = m;
-        next();
-      })
-      .catch(next);
-  });
 
   /** GET /machines/:id/readings?from=ISO&to=ISO&limit=N  (default: last 10 minutes, ascending) */
   router.get(
     '/:id/readings',
     wrap(async (req, res) => {
       const machine: Machine = res.locals.machine;
-      const to = parseDate(req.query.to) ?? new Date();
-      const from = parseDate(req.query.from) ?? new Date(to.getTime() - DEFAULT_WINDOW_MS);
-      if (from > to) return res.status(400).json({ error: '`from` must be before `to`' });
-      const limit = Math.min(Number(req.query.limit) || 5000, MAX_LIMIT);
+      const { from, to } = parseRange(req.query);
+      const limit = parseLimit(req.query.limit);
 
       // Newest `limit` rows in the window, returned oldest-first for charting.
       const rows = await SensorReading.findAll({
@@ -93,10 +118,13 @@ export function machinesRouter(clients: Map<number, OpcMachineClient>): Router {
 
   // ---- simulator control (demo) ---------------------------------------------
 
-  const controlled = (res: Response): OpcMachineClient | null => {
-    const client = clients.get((res.locals.machine as Machine).id);
-    if (!client) res.status(409).json({ error: 'machine has no OPC UA connection configured' });
-    return client ?? null;
+  const controlled = (res: Response): number | null => {
+    const id = (res.locals.machine as Machine).id;
+    if (!fleet.has(id)) {
+      res.status(409).json({ error: 'machine has no OPC UA connection configured' });
+      return null;
+    }
+    return id;
   };
 
   router.post(
@@ -104,9 +132,9 @@ export function machinesRouter(clients: Map<number, OpcMachineClient>): Router {
     wrap(async (req, res) => {
       const mode = req.body?.mode;
       if (!MODES.includes(mode)) return res.status(400).json({ error: `mode must be one of ${MODES.join(', ')}` });
-      const client = controlled(res);
-      if (!client) return;
-      await client.setMode(mode);
+      const id = controlled(res);
+      if (id == null) return;
+      await fleet.setMode(id, mode);
       res.json({ ok: true, mode });
     }),
   );
@@ -118,9 +146,9 @@ export function machinesRouter(clients: Map<number, OpcMachineClient>): Router {
       if (!Number.isFinite(speedFactor) || speedFactor <= 0) {
         return res.status(400).json({ error: 'speedFactor must be a number > 0' });
       }
-      const client = controlled(res);
-      if (!client) return;
-      await client.setSpeedFactor(speedFactor);
+      const id = controlled(res);
+      if (id == null) return;
+      await fleet.setSpeedFactor(id, speedFactor);
       res.json({ ok: true, speedFactor });
     }),
   );
@@ -128,17 +156,22 @@ export function machinesRouter(clients: Map<number, OpcMachineClient>): Router {
   router.post(
     '/:id/reset',
     wrap(async (_req, res) => {
-      const client = controlled(res);
-      if (!client) return;
-      await client.reset();
+      const id = controlled(res);
+      if (id == null) return;
+      await fleet.reset(id);
       res.json({ ok: true });
     }),
   );
 
+  hooks.extend?.(router);
   return router;
 }
 
 export function errorHandler(err: Error, _req: Request, res: Response, _next: NextFunction): void {
+  if (err instanceof HttpError) {
+    res.status(err.status).json({ error: err.message });
+    return;
+  }
   if (err instanceof OpcUnavailableError) {
     res.status(503).json({ error: err.message });
     return;
