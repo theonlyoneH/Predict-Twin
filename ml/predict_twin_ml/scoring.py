@@ -126,3 +126,303 @@ def save_model(path: str | Path, pipeline: Pipeline, cal: Calibration, version: 
 def load_model(path: str | Path) -> tuple[Pipeline, Calibration, dict]:
     bundle = joblib.load(path)
     return bundle["pipeline"], Calibration(**bundle["calibration"]), bundle
+
+
+# =================================================================================
+# v2: Isolation Forest early warning + Mahalanobis graded health
+# =================================================================================
+#
+# Two signals from one bundle:
+#   * IF (unchanged role): anomaly score -> if_health via the v1 mapping;
+#     early_warning = if_health < early_warning_health.
+#   * Mahalanobis distance of the scaled reading from the healthy cloud
+#     (LedoitWolf covariance) -> graded health_pct. Unlike the IF score it keeps
+#     growing with wear instead of saturating at ~25 % wear.
+#       md_mode="isotonic": d -> wear via IsotonicRegression fitted on calibration
+#                           cycles with ground-truth wear. Needs labelled
+#                           run-to-failure data, which a real plant would have to collect.
+#       md_mode="linear":   health = 100 * clip((d_p99_failed - d) / (d_p99_failed - d_p50_normal), 0, 1);
+#                           needs only healthy data and failed data (no wear labels).
+#   * Per-sensor contributions to d^2 and per-sensor deviation in sigma (digital twin).
+#   * failure_risk from graded health, floored at 25 while the IF warning is active.
+
+V2_DEFAULTS = {"smoothing_s": 30, "ewma_span": 60, "early_warning_health": 80.0, "risk_floor_early_warning": 25.0}
+
+
+def _rolling_median(a: np.ndarray, window: int, groups: np.ndarray | None = None) -> np.ndarray:
+    """Rolling median over `window` samples; restarts at each group boundary (e.g. per cycle / machine)."""
+    s = pd.Series(np.asarray(a, dtype=float))
+    if groups is None:
+        return s.rolling(window, min_periods=1).median().to_numpy()
+    return s.groupby(np.asarray(groups)).transform(lambda x: x.rolling(window, min_periods=1).median()).to_numpy()
+
+
+def _rolling_median_2d(a: np.ndarray, window: int) -> np.ndarray:
+    return pd.DataFrame(a).rolling(window, min_periods=1).median().to_numpy()
+
+
+def _md_parts(bundle: dict, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (z, Pz, d) for raw feature rows X; d = Mahalanobis distance (unsmoothed)."""
+    z = bundle["scaler"].transform(X) - bundle["md"]["mean"]
+    Pz = z @ bundle["md"]["precision"]
+    d2 = np.einsum("ij,ij->i", z, Pz)
+    return z, Pz, np.sqrt(np.clip(d2, 0, None))
+
+
+def _features(df: pd.DataFrame, features: list[str]) -> np.ndarray:
+    return df[features].to_numpy(dtype=float)
+
+
+def fit_v2(
+    normal: pd.DataFrame,
+    calib: pd.DataFrame,
+    *,
+    md_mode: str = "isotonic",
+    n_estimators: int = 200,
+    random_state: int = 42,
+    version: str = "v2",
+    **overrides,
+) -> dict:
+    """Train a v2 bundle.
+
+    normal: healthy rows (FEATURES; optional `machine` column so smoothing restarts per machine).
+    calib:  calibration degradation cycles with FEATURES, `sim_wear`, `sim_mode` and `cycle`
+            (each cycle is smoothed on its own, in time order).
+    """
+    from sklearn.covariance import LedoitWolf
+    from sklearn.isotonic import IsotonicRegression
+
+    if md_mode not in ("isotonic", "linear"):
+        raise ValueError("md_mode must be 'isotonic' or 'linear'")
+    params = {**V2_DEFAULTS, **overrides}
+    win = int(params["smoothing_s"])
+
+    Xn = _features(normal, FEATURES)
+    scaler = StandardScaler().fit(Xn)
+    Zn = scaler.transform(Xn)
+    iforest = IsolationForest(n_estimators=n_estimators, contamination="auto", random_state=random_state).fit(Zn)
+    lw = LedoitWolf().fit(Zn)
+    bundle: dict = {
+        "version": version,
+        "features": list(FEATURES),
+        "scaler": scaler,
+        "iforest": iforest,
+        "md": {"mean": lw.location_, "precision": lw.precision_},
+        **params,
+    }
+
+    g_norm = normal["machine"].to_numpy() if "machine" in normal else None
+    g_cal = calib["cycle"].to_numpy() if "cycle" in calib else None
+    Xc = _features(calib, FEATURES)
+
+    # IF mapping (v1 recipe): median healthy -> 100 %, p99 of failed -> 0 %.
+    s_norm = _rolling_median(-iforest.score_samples(Zn), win, g_norm)
+    s_cal = _rolling_median(-iforest.score_samples(scaler.transform(Xc)), win, g_cal)
+    failed = (calib["sim_mode"] == "failed").to_numpy()
+    if not failed.any():
+        raise ValueError("calibration data contains no failed rows")
+    bundle["if_calib"] = {
+        "s_p50_normal": float(np.percentile(s_norm, 50)),
+        "s_p99_anom": float(np.percentile(s_cal[failed], 99)),
+    }
+
+    # Mahalanobis mapping.
+    d_norm = _rolling_median(_md_parts(bundle, Xn)[2], win, g_norm)
+    d_cal = _rolling_median(_md_parts(bundle, Xc)[2], win, g_cal)
+    md_calib = {
+        "mode": md_mode,
+        "d_p50_normal": float(np.percentile(d_norm, 50)),
+        # Healthy envelope: distances up to here are normal noise and map to 100 % health.
+        "d_env": float(np.percentile(d_norm, 99.9)),
+        "d_p99_failed": float(np.percentile(d_cal[failed], 99)),
+        "iso": None,
+    }
+    if md_mode == "isotonic":
+        wear = calib["sim_wear"].fillna(0).to_numpy(dtype=float)
+        # Fit on the excess over the healthy envelope; healthy rows anchor it at wear 0.
+        d_fit = np.clip(np.concatenate([d_norm, d_cal]) - md_calib["d_env"], 0, None)
+        w_fit = np.concatenate([np.zeros_like(d_norm), wear])
+        iso = IsotonicRegression(increasing=True, y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(d_fit, w_fit)
+        md_calib["iso"] = iso
+        md_calib["curve_x"], md_calib["curve_y"] = _ramp_from_isotonic(iso)
+    bundle["md_calib"] = md_calib
+    bundle["trained_at"] = datetime.now(timezone.utc).isoformat()
+    return bundle
+
+
+def _if_health(s_smoothed: np.ndarray, if_calib: dict) -> np.ndarray:
+    lo, hi = if_calib["s_p50_normal"], if_calib["s_p99_anom"]
+    return 100 * np.clip((hi - s_smoothed) / (hi - lo), 0, 1)
+
+
+def _ramp_from_isotonic(iso) -> tuple[np.ndarray, np.ndarray]:
+    """Continuous monotone ramp through the centres of the isotonic (PAVA) blocks.
+
+    The raw isotonic fit is a staircase whose first step jumps from ~0 to ~0.1 wear right at
+    the healthy envelope, so noise flickering across the edge makes health jump 100 -> 90 -> 100.
+    Interpolating between block centres, anchored at (excess 0 -> wear 0), keeps the mapping
+    monotone and calibrated on average without the cliff.
+    """
+    xs, ys = np.asarray(iso.X_thresholds_, float), np.asarray(iso.y_thresholds_, float)
+    cx, cy = [0.0], [0.0]
+    for y in np.unique(ys):
+        x = xs[ys == y]
+        mid = float((x.min() + x.max()) / 2)
+        if mid > cx[-1] and y >= cy[-1]:
+            cx.append(mid)
+            cy.append(float(y))
+    return np.array(cx), np.array(cy)
+
+
+def md_health(d_smoothed: np.ndarray, md_calib: dict) -> np.ndarray:
+    if md_calib["mode"] == "isotonic" and md_calib.get("curve_x") is not None:
+        excess = np.clip(np.asarray(d_smoothed, dtype=float) - md_calib.get("d_env", 0.0), 0, None)
+        wear = np.interp(excess, md_calib["curve_x"], md_calib["curve_y"])
+        return 100 * (1 - np.clip(wear, 0, 1))
+    lo, hi = md_calib["d_p50_normal"], md_calib["d_p99_failed"]
+    return 100 * np.clip((hi - d_smoothed) / (hi - lo), 0, 1)
+
+
+def failure_risk_v2(
+    health: np.ndarray,
+    early_warning: np.ndarray | None = None,
+    *,
+    sample_period_s: float = 1.0,
+    ewma_span: float = 60,
+    slope_window_s: float = 120.0,
+    floor_when_warning: float = 25.0,
+) -> np.ndarray:
+    """risk = clip(EWMA(100 - health, span) + max(0, -slope of health in %/min over 2 min), 0, 100),
+    and at least `floor_when_warning` while the IF early warning is active."""
+    h = pd.Series(np.asarray(health, dtype=float))
+    level = (100 - h).ewm(span=ewma_span, adjust=False).mean().to_numpy()
+    n = max(2, int(round(slope_window_s / sample_period_s)))
+    t = pd.Series(np.arange(len(h)) * sample_period_s / 60.0)
+    cov = (h * t).rolling(n, min_periods=2).mean() - h.rolling(n, min_periods=2).mean() * t.rolling(n, min_periods=2).mean()
+    var = t.rolling(n, min_periods=2).var(ddof=0)
+    slope = (cov / var).fillna(0).to_numpy()
+    risk = np.clip(level + np.maximum(0, -slope), 0, 100)
+    if early_warning is not None:
+        risk = np.where(np.asarray(early_warning, dtype=bool), np.maximum(risk, floor_when_warning), risk)
+    return risk
+
+
+def time_to_failure(
+    ts,
+    health: np.ndarray,
+    speed_factor: float | None,
+    window_s: float = 120.0,
+    min_slope: float = -0.01,
+) -> tuple[float | None, float | None]:
+    """Estimate: linear fit of health over the last `window_s` seconds.
+
+    If health falls faster than |min_slope| %/s: ttf_wall_s = health_now / -slope and
+    ttf_real_s = ttf_wall_s * speed_factor. Otherwise (None, None).
+    """
+    t = pd.to_datetime(pd.Series(ts), utc=True).reset_index(drop=True)
+    if len(t) < 10:
+        return None, None
+    secs = (t - t.iloc[-1]).dt.total_seconds().to_numpy()
+    m = secs >= -window_s
+    if m.sum() < 10:
+        return None, None
+    x, y = secs[m], np.asarray(health, dtype=float)[m]
+    slope = float(np.polyfit(x, y, 1)[0])  # %/s
+    if not np.isfinite(slope) or slope >= min_slope:
+        return None, None
+    h_now = float(y[-1])
+    if h_now <= 0:
+        return 0.0, 0.0
+    wall = h_now / -slope
+    return wall, (wall * speed_factor if speed_factor and speed_factor > 0 else None)
+
+
+def load_bundle(path: str | Path) -> dict:
+    """Load a v1 or v2 bundle into one normalised dict.
+
+    v1 bundles ({"pipeline", "calibration"}) become {"version": "v1", "scaler", "iforest",
+    "if_calib", "md": None, "md_calib": None, ...}; health then comes from IF exactly as in v1.
+    """
+    b = joblib.load(path)
+    if "pipeline" in b:  # v1
+        pipe: Pipeline = b["pipeline"]
+        cal = b["calibration"]
+        return {
+            "version": b.get("version", "v1"),
+            "features": b.get("features", list(FEATURES)),
+            "scaler": pipe.named_steps["scaler"],
+            "iforest": pipe.named_steps["iforest"],
+            "if_calib": {"s_p50_normal": cal["s_p50_normal"], "s_p99_anom": cal["s_p99_anom"]},
+            "md": None,
+            "md_calib": None,
+            "smoothing_s": cal.get("smooth_window", SMOOTH_WINDOW),
+            "ewma_span": None,
+            "early_warning_health": V2_DEFAULTS["early_warning_health"],
+            "trained_at": b.get("trained_at"),
+        }
+    return b
+
+
+def save_bundle(path: str | Path, bundle: dict) -> None:
+    joblib.dump(bundle, path)
+
+
+def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = None, sample_period_s: float = 1.0) -> dict:
+    """Score consecutive readings of one machine (time-ordered). Works for v1 and v2 bundles.
+
+    Returns per-row arrays: anomaly_score, anomaly_score_smoothed, if_health, early_warning,
+    md_score, health_pct, failure_risk, contributions (n x 4) and deviation_sigma (n x 4)
+    (md_score/contributions/deviation_sigma are None for v1), plus scalars ttf_wall_s, ttf_real_s.
+    """
+    feats = bundle["features"]
+    win = int(bundle.get("smoothing_s") or SMOOTH_WINDOW)
+    X = _features(df, feats)
+    # v1 scalers were fitted on a DataFrame; give them one so sklearn doesn't warn.
+    Z = bundle["scaler"].transform(df[feats] if hasattr(bundle["scaler"], "feature_names_in_") else X)
+    s = -bundle["iforest"].score_samples(Z)
+    s_sm = _rolling_median(s, win)
+    if_h = _if_health(s_sm, bundle["if_calib"])
+    early = if_h < float(bundle.get("early_warning_health") or 80.0)
+
+    if bundle.get("md") is None:  # v1: IF health, v1 risk
+        return {
+            "anomaly_score": s,
+            "anomaly_score_smoothed": s_sm,
+            "if_health": if_h,
+            "early_warning": early,
+            "md_score": None,
+            "health_pct": if_h,
+            "failure_risk": failure_risk(if_h, sample_period_s=sample_period_s),
+            "contributions": None,
+            "deviation_sigma": None,
+            "ttf_wall_s": None,
+            "ttf_real_s": None,
+        }
+
+    z, Pz, d = _md_parts(bundle, X)
+    d_sm = _rolling_median(d, win)
+    health = md_health(d_sm, bundle["md_calib"])
+    contrib = _rolling_median_2d(np.clip(z * Pz, 0, None), win)
+    contrib = contrib / contrib.sum(axis=1, keepdims=True).clip(min=1e-9)
+    dev = _rolling_median_2d(np.abs(z), win)
+    risk = failure_risk_v2(
+        health,
+        early,
+        sample_period_s=sample_period_s,
+        ewma_span=float(bundle.get("ewma_span") or 60),
+        floor_when_warning=float(bundle.get("risk_floor_early_warning", 25.0)),
+    )
+    ttf_wall, ttf_real = time_to_failure(df["ts"], health, speed_factor) if "ts" in df else (None, None)
+    return {
+        "anomaly_score": s,
+        "anomaly_score_smoothed": s_sm,
+        "if_health": if_h,
+        "early_warning": early,
+        "md_score": d_sm,
+        "health_pct": health,
+        "failure_risk": risk,
+        "contributions": contrib,
+        "deviation_sigma": dev,
+        "ttf_wall_s": ttf_wall,
+        "ttf_real_s": ttf_real,
+    }
