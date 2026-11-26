@@ -1,69 +1,58 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { LiveReading, OpcStatus, WsMessage } from '../types';
+import { onOpenChange, subscribe } from '../live';
+import type { LiveReading, MachineStatus } from '../types';
 
 const MAX_POINTS = 300;
 
-function wsUrl(): string {
-  const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${window.location.host}/ws`;
-}
-
-/** Merge by timestamp, keep ascending order and only the newest MAX_POINTS. */
-function merge(prev: LiveReading[], incoming: LiveReading[]): LiveReading[] {
+/** Merge by timestamp, keep ascending order and only the newest `max` points. */
+export function mergeByTs<T extends { ts: string }>(prev: T[], incoming: T[], max = MAX_POINTS): T[] {
+  if (incoming.length === 1 && (prev.length === 0 || prev[prev.length - 1].ts < incoming[0].ts)) {
+    const next = prev.length >= max ? prev.slice(prev.length - max + 1) : prev.slice();
+    next.push(incoming[0]);
+    return next;
+  }
   const byTs = new Map(prev.map((r) => [r.ts, r]));
   for (const r of incoming) byTs.set(r.ts, r);
-  return [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts)).slice(-MAX_POINTS);
+  return [...byTs.values()].sort((a, b) => a.ts.localeCompare(b.ts)).slice(-max);
+}
+
+/** Whether the shared WebSocket is open. */
+export function useSocketOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => onOpenChange(setOpen), []);
+  return open;
 }
 
 /**
- * Live readings for one machine: backfills the last few minutes over REST,
- * then appends every reading pushed over the WebSocket. Reconnects with backoff.
+ * Live readings and status for one machine: backfills the last few minutes
+ * over REST on every (re)connect, then appends readings pushed over the shared socket.
  */
 export function useWebSocket(machineId: number) {
   const [readings, setReadings] = useState<LiveReading[]>([]);
-  const [status, setStatus] = useState<OpcStatus | null>(null);
-  const [socketOpen, setSocketOpen] = useState(false);
-  const retry = useRef(0);
+  const [status, setStatus] = useState<MachineStatus | null>(null);
+  const socketOpen = useSocketOpen();
 
   useEffect(() => {
-    let ws: WebSocket | null = null;
-    let timer: number | undefined;
+    setReadings([]);
+    setStatus(null);
     let disposed = false;
-
-    const connect = () => {
-      ws = new WebSocket(wsUrl());
-      ws.onopen = () => {
-        retry.current = 0;
-        setSocketOpen(true);
-        // Fill the gap since we were last connected (or the initial window).
-        api
-          .readings(machineId, new Date(Date.now() - MAX_POINTS * 1000))
-          .then((rows) => !disposed && setReadings((prev) => merge(prev, rows)))
-          .catch(() => undefined);
-      };
-      ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data) as WsMessage;
-        if (msg.type === 'reading' && msg.data.machineId === machineId) {
-          setReadings((prev) => merge(prev, [msg.data]));
-        } else if (msg.type === 'status') {
-          setStatus(msg.data);
-        }
-      };
-      ws.onclose = () => {
-        setSocketOpen(false);
-        if (disposed) return;
-        const delay = Math.min(10_000, 500 * 2 ** retry.current++);
-        timer = window.setTimeout(connect, delay);
-      };
-      ws.onerror = () => ws?.close();
-    };
-
-    connect();
+    const unsubMsg = subscribe((msg) => {
+      if (msg.machineId !== machineId) return;
+      if (msg.type === 'reading') setReadings((prev) => mergeByTs(prev, [msg.data]));
+      else if (msg.type === 'status') setStatus(msg.data);
+    });
+    const unsubOpen = onOpenChange((open) => {
+      if (!open) return;
+      api
+        .readings(machineId, new Date(Date.now() - MAX_POINTS * 1000))
+        .then((rows) => !disposed && setReadings((prev) => mergeByTs(prev, rows)))
+        .catch(() => undefined);
+    });
     return () => {
       disposed = true;
-      window.clearTimeout(timer);
-      ws?.close();
+      unsubMsg();
+      unsubOpen();
     };
   }, [machineId]);
 

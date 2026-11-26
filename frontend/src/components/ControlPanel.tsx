@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from '../api';
-import type { OpcStatus } from '../types';
+import type { MachineStatus } from '../types';
 
 const SECONDS_TO_FAILURE_AT_1X = 180 * 24 * 3600;
 const SPEEDS = [
@@ -11,7 +11,7 @@ const SPEEDS = [
 
 interface Props {
   machineId: number;
-  status: OpcStatus | null;
+  status: MachineStatus | null;
 }
 
 export function ControlPanel({ machineId, status }: Props) {

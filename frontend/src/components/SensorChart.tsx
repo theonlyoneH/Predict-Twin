@@ -1,8 +1,9 @@
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { LiveReading, SensorMeta } from '../types';
+import type { LiveReading, SensorLimit, SensorMeta } from '../types';
 
 interface Props {
   meta: SensorMeta;
+  limit?: SensorLimit;
   data: LiveReading[];
   color: string;
 }
@@ -11,7 +12,7 @@ const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2
 const fmtTime = (ts: string) => timeFmt.format(new Date(ts));
 
 /** One sensor, one series: the card title names it, so no legend box. */
-export function SensorChart({ meta, data, color }: Props) {
+export function SensorChart({ meta, limit, data, color }: Props) {
   return (
     <div className="card chart">
       <div className="chart-title">
@@ -38,13 +39,15 @@ export function SensorChart({ meta, data, color }: Props) {
               axisLine={false}
               tickFormatter={(v: number) => v.toFixed(meta.digits === 0 ? 0 : 1)}
             />
-            <ReferenceLine
-              y={meta.alarm.value}
-              stroke="var(--critical)"
-              strokeWidth={1}
-              ifOverflow="hidden"
-              label={{ value: meta.alarm.note, position: 'insideTopRight', fill: 'var(--text-2)', fontSize: 11 }}
-            />
+            {limit && (
+              <ReferenceLine
+                y={limit.value}
+                stroke="var(--critical)"
+                strokeWidth={1}
+                ifOverflow="hidden"
+                label={{ value: limit.note, position: 'insideTopRight', fill: 'var(--text-2)', fontSize: 11 }}
+              />
+            )}
             <Tooltip
               isAnimationActive={false}
               cursor={{ stroke: 'var(--axis)', strokeWidth: 1 }}

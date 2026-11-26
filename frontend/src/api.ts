@@ -1,4 +1,4 @@
-import type { LiveReading } from './types';
+import type { FleetMachine, LiveReading } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -10,10 +10,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const qs = (params: Record<string, string | number | undefined | null>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null && v !== '') p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+
 export const api = {
-  readings: (machineId: number, from: Date, limit = 300) =>
+  fleet: () => request<FleetMachine[]>('/fleet'),
+  readings: (machineId: number, from: Date, limit = 300, bucket?: string) =>
     request<{ readings: LiveReading[] }>(
-      `/machines/${machineId}/readings?from=${encodeURIComponent(from.toISOString())}&limit=${limit}`,
+      `/machines/${machineId}/readings${qs({ from: from.toISOString(), limit, bucket })}`,
     ).then((r) => r.readings),
   setMode: (machineId: number, mode: string) =>
     request(`/machines/${machineId}/mode`, { method: 'POST', body: JSON.stringify({ mode }) }),
@@ -21,3 +29,5 @@ export const api = {
     request(`/machines/${machineId}/speed`, { method: 'POST', body: JSON.stringify({ speedFactor }) }),
   reset: (machineId: number) => request(`/machines/${machineId}/reset`, { method: 'POST' }),
 };
+
+export { qs, request };

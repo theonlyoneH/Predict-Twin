@@ -261,3 +261,33 @@ select:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+.topnav {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 14px;
+}
+.topnav a {
+  color: var(--text-2);
+  text-decoration: none;
+}
+.topnav a.active,
+.topnav a:hover {
+  color: var(--text);
+}
+.topnav .brand {
+  font-weight: 700;
+  color: var(--text);
+  margin-right: auto;
+}
+.fleet-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.fleet-row:last-child {
+  border-bottom: 0;
+}
