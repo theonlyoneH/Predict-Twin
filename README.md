@@ -1,154 +1,219 @@
 # Predict-Twin
 
-Predictive-maintenance digital twin: a simulated machine streams sensor data over **OPC UA**, a
-Node.js backend ingests it into **PostgreSQL** and pushes it live to a **React** dashboard, and an
-**Isolation Forest** trained on healthy data turns readings into a health % and failure risk.
+Predictive-maintenance digital twin for a small fleet of pumps. Three simulated machines stream sensor data over
+**OPC UA**; a Node.js backend ingests it into **PostgreSQL**, sends rolling windows to a **Python scoring service**
+every 5 s, stores the resulting **health %, failure risk and per-sensor contributions**, runs an **alert engine** and
+pushes everything live to a **React** dashboard with a fleet view, a digital-twin diagram and alert handling.
 
 ```
-simulator (OPC UA server) ──OPC UA──▶ backend (OPC UA client) ──bulk insert──▶ PostgreSQL
-  M1.Temperature / Vibration            merge 4 values → 1 row/s                   │
-  M1.Current / RPM                      REST  /api/machines/...                    │ generate_dataset.py
-  M1.Mode / SpeedFactor / Reset()       WS    /ws ──────▶ frontend (React)         ▼
-                                                                          ml/ train.ipynb → model_v1.joblib
-                                                                          ml/service (FastAPI /score, phase 2)
+                         ┌──────────────────────────── backend (Node, :4000) ─────────────────────────────┐
+simulator (:4840)        │                                                                                 │
+OPC UA server   ──OPC UA─▶ OPC client ─▶ Merger ─┬─▶ Ingestor ──bulk insert──▶ PostgreSQL (:5432)          │
+M1, M2, M3               │  (1 session,  1 row/  ├─▶ ring buffer ─▶ scoring worker ──POST /score──▶ scorer   │
+ 4 sensors each          │   all machines) s/mach├─▶ alert engine (thresholds)  │   every 5 s       (FastAPI │
+ Mode / SpeedFactor ◀────│  writes, Reset()      │                             ▼                   :8000)   │
+ Reset() / Sim.Wear      │                       │          health_scores ◀─ results ──▶ alert engine (AI)  │
+                         │  REST /api/...  ◀────────────────── alerts ◀────────────────────┘                │
+                         │  WS   /ws  ──── reading · status · health · alert ──────▶ React dashboard (:5173) │
+                         └─────────────────────────────────────────────────────────────────────────────────┘
+ml/: collect.py → generate_dataset.py → train_v2.ipynb → models/model_v2.joblib → evaluate.py → reports/eval_v2.md
 ```
 
-## Status: 30 % milestone
+## Status: 60 % milestone (Phase 2)
 
 | Item | Status |
 |---|---|
-| OPC UA simulator: 4 sensors driven by one hidden wear variable, writable Mode / SpeedFactor, Reset method | ✅ |
-| OPC UA client subscribed (1 s sampling), merged rows bulk-inserted every 1.5 s, reconnects forever, status → `quality` | ✅ |
-| DB schema + Sequelize models + REST (`/machines`, `/readings`, `/latest`) + WebSocket | ✅ |
-| Isolation Forest trained on healthy data, score → health % mapping, plots, saved `model_v1.joblib` | ✅ |
-| React page: live values over WebSocket, 4 sensor charts, buttons to drive the simulator | ✅ |
-| External validation on AI4I 2020 (UCI) | ✅ |
-| FastAPI `/score` service | ✅ written & tested, **not yet wired into the live pipeline** |
-| Live scoring → `health_scores`, risk chart, digital-twin visual, alerts, multi-machine | ⏳ phase 2 |
+| 3 machines on one OPC UA server, per-machine seeds / wear rates / start states | ✅ |
+| Migration runner, machine registry, `/api/fleet` | ✅ |
+| Data collected **through the real pipeline** (unattended `collect.py`), machine-level hold-out | ✅ |
+| Model v2: IF early warning + Mahalanobis graded health, contributions, risk v2, TTF estimate | ✅ |
+| Live scoring loop → `health_scores` (1 Hz per machine), survives scorer and backend restarts | ✅ |
+| Alert engine (AI, plant limits, system), acknowledge / resolve / auto-resolve, webhook | ✅ |
+| Fleet page, machine page, digital twin, health chart with alert markers, alerts page, toasts | ✅ |
+| Evaluation report (lead time over 20+ cycles, false alarms per hour, Spearman ρ, AI4I) | ✅ |
+| Tests: 70 unit tests + end-to-end smoke test | ✅ |
+| Auth, OPC UA security, Dockerfiles, CI, RUL model, ONNX, email/SMS | ⏳ Phase 3 |
 
 ## Prerequisites
 
-* Docker Desktop (for Postgres), Node.js ≥ 20, Python 3.11
-* Free ports: 5432 (Postgres), 4840 (OPC UA), 4000 (API), 5173 (frontend), 8000 (scoring service)
+* Docker Desktop (Postgres), Node.js ≥ 20, Python 3.11
+* Free ports: 5432 (Postgres), 4840 (OPC UA), 4000 (API), 5173 (frontend), 8000 (scorer)
 
 ## Quick start
 
 ```bash
-# 1. database (schema + machine M1 are created automatically on first start)
-docker compose up -d
+# one-off setup
+npm install                                   # root dev runner (concurrently)
+npm --prefix simulator install && npm --prefix backend install && npm --prefix frontend install
+cd ml && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt && cd ..   # macOS/Linux: .venv/bin/pip
 
-# 2. simulator  (terminal 1)
-cd simulator && npm install && npm start
-
-# 3. backend    (terminal 2)
-cd backend && npm install && npm start        # copy .env.example to .env to change settings
-
-# 4. frontend   (terminal 3)
-cd frontend && npm install && npm run dev     # open http://localhost:5173
+# every time
+npm run db      # Postgres in Docker (schema + M1 created on first start; the backend applies migrations)
+npm run dev     # simulator + backend + scorer + frontend   ->  http://localhost:5173
+npm test        # vitest (simulator, backend) + pytest (ml)
+npm run smoke   # end-to-end check against the running stack (~7 min)
 ```
 
-Python / ML (one-off setup):
+Port 5432 taken by a local Postgres? `echo PG_PORT=5433 > .env`, then set `DATABASE_URL` in `backend/.env` and
+`DATABASE_URL_PY` in `ml/.env` to port 5433.
 
-```bash
-cd ml
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt      # Windows  (macOS/Linux: .venv/bin/pip)
-```
+## Configuration
+
+| Service | Variable | Default | Meaning |
+|---|---|---|---|
+| simulator | `OPCUA_PORT` | 4840 | OPC UA port |
+| | `TICK_MS` | 1000 | sensor update period |
+| | `SPEED_FACTOR` | 51840 | wear-time multiplier for all machines (51840 ≈ 6 months of wear in 5 min) |
+| | `MACHINES_FILE` | `machines.json` | machine list |
+| backend | `PORT` | 4000 | REST + WebSocket |
+| | `DATABASE_URL` | `postgres://predict:predict@localhost:5432/predict_twin` | |
+| | `MIGRATE_ON_START` | true | apply `db/migrations` on start (`npm run migrate` does it by hand) |
+| | `OPCUA_ENDPOINT` | `opc.tcp://localhost:4840/UA/PredictTwin` | |
+| | `INGEST_FLUSH_MS` | 1500 | bulk-insert period |
+| | `SCORER_URL` | `http://localhost:8000` | scoring service |
+| | `SCORE_INTERVAL_MS` / `SCORE_WINDOW_S` / `SCORE_MIN_ROWS` / `SCORE_TIMEOUT_MS` | 5000 / 300 / 30 / 4000 | scoring loop |
+| | `ALERT_WEBHOOK_URL` | — | optional: receives a JSON POST per raised alert |
+| ml | `MODEL_PATH` | `models/model_v2.joblib` | fallback model (per machine: `models/<name>_v2.joblib`; else v1) |
+| | `DATABASE_URL_PY` | `postgresql+psycopg2://…:5432/predict_twin` | for `generate_dataset.py --source db` |
+| | `BACKEND_URL` | `http://localhost:4000` | for `collect.py` |
+| frontend | `BACKEND_URL` | `http://localhost:4000` | Vite proxy target |
+
+Plant alarm limits (and the AI alert thresholds) live in **one file**, `backend/src/alerts/limits.json`, served at
+`GET /api/config/limits`. The dashboard and `ml/evaluate.py` read it from there.
 
 ## Simulator
 
-| Node | Type | Access | Meaning |
-|---|---|---|---|
-| `ns=1;s=M1.Temperature` | Double | R | °C |
-| `ns=1;s=M1.Vibration` | Double | R | mm/s RMS (ISO 10816: > 7.1 unacceptable) |
-| `ns=1;s=M1.Current` | Double | R | A |
-| `ns=1;s=M1.RPM` | Double | R | rev/min |
-| `ns=1;s=M1.Mode` | String | R/W | `normal` (wear frozen) · `degrading` (wear grows, auto-fails at 1) · `failed` |
-| `ns=1;s=M1.SpeedFactor` | Double | R/W | wear-time multiplier; default 51840 = 6 months of wear in ~5 min |
-| `ns=1;s=M1.Reset()` | Method | call | replace the worn part: wear → 0, mode → normal |
-| `ns=1;s=M1.Sim.Wear` | Double | R | **ground truth** for ML labelling/evaluation only, never a model input |
+`simulator/machines.json`:
 
-All four sensors come from one wear variable `w ∈ [0, 1]` plus Gaussian noise, so they drift together:
+| Machine | Seed | Wear rate | Starts | Demo time to failure |
+|---|---|---|---|---|
+| M1 | 7 | 1.0× | normal | ~5 min |
+| M2 | 11 | 1.4× | normal | ~3.6 min |
+| M3 | 23 | 0.7× | degrading at 5 % wear | ~7 min |
+
+Each machine `Mx` exposes the Phase 1 node set (M1's NodeIds unchanged): `Mx.Temperature`, `Mx.Vibration`,
+`Mx.Current`, `Mx.RPM` (read), `Mx.Mode` and `Mx.SpeedFactor` (read/write), `Mx.Reset()`, and `Mx.Sim.Wear`
+(ground truth for labelling only, never a model input). One hidden wear variable `w ∈ [0, 1]` drives every sensor:
 
 ```
-temp = 55 + 25·w^1.5   vib = 1.8 + 6·w²   curr = 12 + 3.5·w   rpm = 1480 − 40·w
+temp = 55 + 25·w^1.5   vib = 1.8 + 6·w²   curr = 12 + 3.5·w   rpm = 1480 − 40·w      (+ noise; failed = erratic)
 ```
-
-Env vars: `OPCUA_PORT` (4840), `TICK_MS` (1000), `SPEED_FACTOR`.
-The endpoint is `opc.tcp://localhost:4840/UA/PredictTwin`. You can browse it with UaExpert to show the address space.
 
 ## Backend API
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/status` | OPC connection, mode, speed factor, WS client count |
-| GET | `/api/machines` | machines + live OPC status |
-| GET | `/api/machines/:id/readings?from&to&limit` | ISO timestamps; default last 10 min, ascending, limit ≤ 50 000 |
+| GET | `/api/status` | OPC connection, per-machine status, scorer `up`/`down` |
+| GET | `/api/fleet` | per machine: availability, mode, latest reading, latest health, open-alert count + highest severity |
+| GET | `/api/machines` | machines + live status |
+| GET | `/api/machines/:id/readings?from&to&limit&bucket` | raw, or downsampled with `bucket` ∈ 1s, 5s, 10s, 30s, 1m, 5m, 15m |
 | GET | `/api/machines/:id/latest` | newest reading |
-| POST | `/api/machines/:id/mode` | `{"mode": "normal" \| "degrading" \| "failed"}` |
-| POST | `/api/machines/:id/speed` | `{"speedFactor": 51840}` |
-| POST | `/api/machines/:id/reset` | calls `M1.Reset()` |
-| WS | `/ws` | messages `{"type":"reading","data":{…}}` and `{"type":"status","data":{…}}` |
+| GET | `/api/machines/:id/health/latest` | newest health row |
+| GET | `/api/machines/:id/health?from&to&limit&bucket` | raw health rows, or buckets (avg/min health, max risk, any early warning) |
+| GET | `/api/machines/:id/alerts?from&to` | alerts overlapping the range (chart markers) |
+| POST | `/api/machines/:id/mode` · `/speed` · `/reset` | simulator control (reset also resolves the machine's alerts) |
+| GET | `/api/alerts?status=active,acknowledged&machineId&limit` | alert list |
+| POST | `/api/alerts/:id/ack` `{ "by": "operator" }` · `/api/alerts/:id/resolve` | 409 if already resolved |
+| GET | `/api/config/limits` | plant limits + AI thresholds |
+| WS | `/ws` | `reading`, `status`, `health`, `alert` messages, each with `machineId` |
 
-`quality` column: OPC UA status severity of the merged row. 0 = good, 1 = uncertain (includes a
-value forward-filled because it did not arrive within 2.5 s), 2 = bad.
+### Alert rules
 
-## ML workflow
+| Rule | Source | Severity | Raise | Clear (hysteresis) |
+|---|---|---|---|---|
+| `AI_EARLY_WARNING` | AI | warning | IF health < 80 % for 10 s | not for 30 s |
+| `AI_HEALTH_LOW` | AI | warning | health < 80 % for 10 s | > 85 % for 30 s |
+| `AI_HEALTH_CRITICAL` | AI | critical | health < 40 % for 5 s | > 50 % for 30 s |
+| `AI_RISK_HIGH` | AI | critical | risk > 60 % for 5 s | < 45 % for 30 s |
+| `TH_TEMP` / `TH_VIB` / `TH_CURRENT` / `TH_RPM` | plant limit | warning | > 75 °C / > 7.1 mm/s / > 15 A / < 1445 rpm for 5 s | < 73 / < 6.8 / < 14.7 / > 1448 for 30 s |
+| `SYS_STALE` | system | warning | no reading for 10 s while OPC is connected | reading received |
+| `SYS_SCORER_DOWN` | system | warning | scorer unreachable for 30 s | scorer up |
 
-1. **Collect data** with the live pipeline running:
-   * leave the simulator in `normal` mode for **1-2 hours** (~3.6-7k healthy rows)
-   * then run **2-3 degradation cycles**: *Start degrading* → wait until it fails (~5 min) → let it
-     sit failed ~1 min → *Reset*. Use **Reset**, not "Pause wear", between cycles: pausing only freezes wear.
-2. **Export:** `cd ml && .venv\Scripts\python generate_dataset.py --source db`
-   writes `data/normal.csv` (training) and `data/cycles.csv` (cycles 1..N-1 calibrate, cycle N is the test run).
-   No time to collect? `--source synthetic` produces the same files from an exact offline replica of the simulator.
-3. **Train:** open `ml/train.ipynb` (VS Code or Jupyter, kernel = `ml/.venv`) and run all, or headless:
-   `.venv\Scripts\python -m nbconvert --to notebook --execute --inplace train.ipynb`.
-   Saves `models/model_v1.joblib` and `models/health_vs_thresholds.png`.
-4. **External validation:** `ml/validate_ai4i.ipynb` downloads AI4I 2020 from UCI and applies the same recipe.
-5. **Scoring service (phase 2):** `cd ml && .venv\Scripts\python -m uvicorn service.app:app --port 8000`
-   → `GET /health`, `POST /score` with `{"readings":[{"ts":…,"temperature":…,"vibration":…,"current":…,"rpm":…}, …]}`.
-   Send a window of consecutive readings (e.g. the last 5 min), because smoothing and risk use history.
+At most one open alert per (machine, rule); open alerts are reloaded on restart; a machine reset resolves all of its
+alerts with reason `reset`.
 
-Health mapping (`ml/predict_twin_ml/scoring.py`, shared by the notebook and the service):
+## Model v2
 
+Trained on healthy data only; calibrated on run-to-failure cycles of M1 + M2; **tested on M3**, which it never saw.
+
+| Output | How |
+|---|---|
+| `anomaly_score`, `if_health`, `early_warning` | Isolation Forest (200 trees) on scaled sensors; v1 mapping (median healthy → 100 %, p99 failed → 0 %), 30 s median; warning when < 80 % |
+| `md_score`, `health_pct` | Mahalanobis distance from the healthy cloud (LedoitWolf covariance), 30 s median. Graded health = isotonic map from distance to wear, fitted on the excess over the healthy envelope (p99.9 of healthy distance) and smoothed into a monotone ramp. Fallback `md_mode="linear"` needs no wear labels |
+| `contributions` | each sensor's share of d²: `clip(zᵢ·(Pz)ᵢ, 0) / Σ`, 30 s median |
+| `deviation_sigma` | per-sensor `|z|` in σ (digital-twin colours: < 2 normal, 2-4 deviating, ≥ 4 abnormal) |
+| `failure_risk` | `EWMA(100 − health, span 60) + max(0, −slope of health in %/min over 2 min)`, at least 25 % while the IF warning is active |
+| `ttf_real_s` | estimate: linear fit of health over the last 120 s, extrapolated to 0 and scaled by the speed factor |
+
+Why two signals: the IF score saturates once the machine is clearly abnormal (~25 % wear), so it is a good alarm but
+not a gauge. The Mahalanobis index keeps growing with wear and gives the graded health and the TTF trend.
+
+### Data and training workflow
+
+```bash
+npm run db && npm run dev                                         # pipeline running
+cd ml
+.venv/Scripts/python collect.py                                   # ~75 min unattended: 40 min healthy + 3 cycles per machine
+.venv/Scripts/python generate_dataset.py --source db --machines M1,M2,M3 --test-machine M3 \
+    --manifest data/collect_<timestamp>.json                      # only rows from that run
+.venv/Scripts/python -m nbconvert --to notebook --execute --inplace train_v2.ipynb   # -> models/model_v2.joblib + PNGs
+.venv/Scripts/python evaluate.py                                  # -> reports/eval_v2.md + PNGs
 ```
-s        = −score_samples(x), rolling median over 30 s
-health   = 100 · clip((s_p99_anom − s) / (s_p99_anom − s_p50_normal), 0, 1)
-risk     = clip(EWMA(100 − health) + max(0, −slope of health in %/min over 2 min), 0, 100)
-```
+Restart the scorer to pick up a new model (it also reloads a model file that changed on disk).
 
-### Results so far (synthetic dataset, seed 7; re-run on your DB data before the review)
+## Results
 
-| Alarm rule | Fires at wear | Warning before failure (real time) | False alarms on healthy data |
+Model v2, trained on data collected through the real pipeline (`ml/train_v2.ipynb`, `ml/reports/eval_v2.md`).
+Test machine **M3 was never seen in training**.
+
+**Lead time** (rule must hold for 10 s; real-time days = wall-clock lead × speed factor):
+
+| Alarm rule | 23 cycles (20 synthetic + 3 held-out pipeline): fires at wear | days before failure (mean ± std) | False alarms per hour (26 h healthy) |
 |---|---|---|---|
-| **IF health < 80 %** | **0.15** | **≈ 154 days** | 0 |
-| best per-sensor 3σ on raw signal | 0.28 | ≈ 129 days | 0 |
-| best fixed engineering limit (current > 15 A) | 0.78 | ≈ 40 days | 0 |
-| ISO vibration limit (> 7.1 mm/s) | 0.92 | ≈ 14 days | 0 |
+| **AI early warning** (IF health < 80 %) | **0.15 ± 0.02** | **163 ± 26** | **0** |
+| MD graded health < 80 % (v2) | 0.22 ± 0.01 | 149 ± 23 | 0 |
+| best smoothed 3σ rule (rpm / current) | 0.11 ± 0.03 | 170 ± 26 | 0.08-0.17 |
+| best raw 3σ rule (current) | 0.26 ± 0.03 | 141 ± 21 | 0 |
+| temperature > 75 °C (plant limit) | 0.92 ± 0.01 | 16 ± 4 | 0 |
+| current > 15 A | 0.95 ± 0.03 | 11 ± 5 | 0 |
+| vibration > 7.1 mm/s (ISO 10816) | 0.98 ± 0.01 | 5 ± 2 | 0 |
 
-AI4I 2020 (public data, no failure labels used in training): IF on all 5 sensors ROC-AUC ≈ 0.85;
-best single sensor (torque) ≈ 0.82.
+On the 3 held-out pipeline cycles (M3, 0.7× wear rate) the AI warning fires at 12 % wear, **≈ 228 days** before failure,
+vs 24 days for the first plant limit.
 
-**Caveats to be ready for:**
-* 30 s-smoothed per-sensor 3σ rules are about as early as IF on this simulator (current: wear 0.12),
-  because every sensor drifts monotonically. The notebook shows this openly.
-* The Isolation Forest score **saturates** once the machine is clearly abnormal (wear ≈ 0.25), so
-  v1 health is an early-warning signal, not a linear remaining-life gauge. A Mahalanobis-distance
-  index tracks wear much better (|corr| 0.97 vs 0.71) and is the phase-2 candidate for graded health.
-* On AI4I, torque alone has a better PR-AUC than IF, and heat-dissipation failures are mostly missed.
+**Graded health:** Spearman ρ between health and (1 − wear): **v2 0.987** vs IF 0.914 (pipeline test cycles);
+0.983 vs 0.909 on synthetic cycles.
 
-## Remaining 70 % (roadmap)
+**AI4I 2020** (public data, healthy rows only for training): Mahalanobis (v2) on all 5 sensors **ROC-AUC 0.878**,
+PR-AUC 0.52; Isolation Forest 0.851 / 0.41; best single sensor (torque) 0.820 / 0.53.
 
-Live scoring loop (backend → `/score` → `health_scores`) → health/risk trend chart → digital-twin
-machine visual (SVG, colour-coded components) → alert thresholds + notifications → multi-machine
-support → evaluation (lead time before failure, false-alarm rate on long healthy runs) → report.
-Possible later step: export the model to ONNX and score in Node with `onnxruntime-node`.
+**End-to-end smoke test** (`npm run smoke`): AI early warning 37 s after degradation starts, first plant-limit
+alert at 268 s, failure at 304 s: ≈ 139 days of extra warning at real speed.
+
+Honest reading: smoothed per-sensor 3σ rules are as early as the AI warning on this simulator (every sensor drifts
+monotonically), but they raise 0.08-0.17 false alarms per hour on healthy data; the AI warning raised none.
+
+## Limitations (honest list)
+
+* **The isotonic health calibration uses simulator ground-truth wear.** A real plant would need labelled
+  run-to-failure histories to calibrate it, or must use the `linear` mapping (healthy + failed data only).
+* **The simulator drifts in one direction only:** every sensor moves monotonically with one wear variable. That
+  flatters per-sensor rules (smoothed 3σ rules are competitive here) and makes the linear TTF estimate look better than
+  it would on real equipment.
+* **Below ~10-15 % wear the drift is inside sensor noise;** no detector sees it, and v2 health may dip a few % on noise.
+* **No security yet:** control endpoints have no auth, OPC UA runs with `SecurityMode.None`, CORS is open.
+* **One OPC UA server, three simulated machines.** No real PLC/hardware, no load testing.
 
 ## Troubleshooting
 
-* **`DLL load failed … Application Control policy has blocked this file`** (Windows Smart App Control):
-  very new pandas/scikit-learn wheels get blocked. `ml/requirements.txt` pins builds known to load here.
-* **Port 5432 in use:** `PG_PORT=5433 docker compose up -d` and set `DATABASE_URL` / `DATABASE_URL_PY` to match.
-* **Existing database from before `sim_wear` was added:** `docker exec predict-twin-db psql -U predict -d predict_twin -c "ALTER TABLE sensor_readings ADD COLUMN IF NOT EXISTS sim_wear REAL"`.
+* **`DLL load failed … Application Control policy has blocked this file`** (Windows Smart App Control): very new
+  pandas/scikit-learn wheels get blocked. `ml/requirements.txt` pins builds known to load; don't upgrade them.
+* **`password authentication failed for user "predict"`**: another Postgres owns port 5432. Use `PG_PORT=5433` (see Quick start).
+* **Dashboard says "Scoring unavailable"**: the scorer on :8000 is down; the backend retries every 5-30 s and recovers
+  on its own (`SYS_SCORER_DOWN` alert after 30 s).
 * node-opcua prints a few `BadNodeIdUnknown … read_operational_limits` lines after reconnecting. They are harmless.
+
+## Phase 3 (the remaining 40 %)
+
+Auth and OPC UA security, Dockerfiles for every service, CI, a proper remaining-useful-life model, ONNX scoring in
+Node, email/SMS notifications, a retraining pipeline, a real PLC connection, load testing and the final report.

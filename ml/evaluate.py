@@ -35,12 +35,17 @@ from predict_twin_ml.synthetic import DEMO_SPEED_FACTOR, SECONDS_TO_FAILURE_AT_1
 
 HERE = Path(__file__).parent
 WARMUP = 29
-PLANT_LIMITS = {  # same values as backend/src/alerts/limits.json
-    "temperature > 75 °C": ("temperature", ">", 75.0),
-    "vibration > 7.1 mm/s (ISO)": ("vibration", ">", 7.1),
-    "current > 15 A": ("current", ">", 15.0),
-    "rpm < 1445": ("rpm", "<", 1445.0),
-}
+LIMITS_FILE = HERE.parent / "backend" / "src" / "alerts" / "limits.json"  # shared with the backend alert engine
+
+
+def load_plant_limits() -> dict[str, tuple[str, str, float]]:
+    import json
+
+    sensors = json.loads(LIMITS_FILE.read_text(encoding="utf-8"))["sensors"]
+    return {f"{f} {l['op']} {l['value']:g} {l['unit']}": (f, l["op"], float(l["value"])) for f, l in sensors.items()}
+
+
+PLANT_LIMITS = load_plant_limits()
 # Direction in which each sensor moves with wear (physics of the simulator).
 DIRECTION = {"temperature": ">", "vibration": ">", "current": ">", "rpm": "<"}
 
