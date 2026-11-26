@@ -1,0 +1,16 @@
+{
+  "sensors": {
+    "temperature": { "op": ">", "value": 75, "clear": 73, "unit": "°C", "note": "alarm 75 °C" },
+    "vibration": { "op": ">", "value": 7.1, "clear": 6.8, "unit": "mm/s", "note": "ISO 10816 7.1" },
+    "current": { "op": ">", "value": 15, "clear": 14.7, "unit": "A", "note": "alarm 15 A" },
+    "rpm": { "op": "<", "value": 1445, "clear": 1448, "unit": "rpm", "note": "alarm 1445 rpm" }
+  },
+  "ai": {
+    "healthLow": 80,
+    "healthLowClear": 85,
+    "healthCritical": 40,
+    "healthCriticalClear": 50,
+    "riskHigh": 60,
+    "riskHighClear": 45
+  }
+}

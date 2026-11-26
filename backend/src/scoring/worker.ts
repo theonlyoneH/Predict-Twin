@@ -52,6 +52,8 @@ export interface WorkerOptions {
   getMachines: () => ScoreMachine[];
   store: (rows: HealthResult[]) => Promise<void>;
   onHealth: (latest: HealthResult) => void;
+  /** Every stored row in time order (the alert engine evaluates AI rules on each one). */
+  onStored?: (rows: HealthResult[]) => void;
   onScorerState: (state: ScorerState) => void;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -246,6 +248,7 @@ export class ScoringWorker {
     const newest = rowsOut[rowsOut.length - 1];
     this.lastScoredTs.set(m.id, new Date(newest.ts).getTime());
     this.latest.set(m.id, newest);
+    this.opts.onStored?.(rowsOut);
     this.opts.onHealth(newest);
   }
 }
