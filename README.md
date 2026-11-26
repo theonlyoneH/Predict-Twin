@@ -1,9 +1,11 @@
 # Predict-Twin
 
-Predictive-maintenance digital twin for a small fleet of pumps. Three simulated machines stream sensor data over
-**OPC UA**; a Node.js backend ingests it into **PostgreSQL**, sends rolling windows to a **Python scoring service**
-every 5 s, stores the resulting **health %, failure risk and per-sensor contributions**, runs an **alert engine** and
-pushes everything live to a **React** dashboard with a fleet view, a digital-twin diagram and alert handling.
+Predictive-maintenance digital twin for a fleet of machines. Machines are read over **OPC UA**, **Modbus TCP** or the
+**ifm IoT Core JSON** interface of IO-Link masters; a Node.js backend ingests them into **PostgreSQL**, sends rolling
+windows to a **Python scoring service** every 5 s, stores **health %, failure risk and per-sensor contributions**, runs
+an **alert engine** and pushes everything live to a **React** dashboard (fleet view, digital twins, alerts, an
+add-machine wizard). Out of the box: three simulated pumps, a **Raspberry Pi 4B** (real board or simulated) and two
+ifm IO-Link masters (emulated).
 
 ```
                          ┌──────────────────────────── backend (Node, :4000) ─────────────────────────────┐
@@ -17,6 +19,11 @@ M1, M2, M3               │  (1 session,  1 row/  ├─▶ ring buffer ─▶ 
                          │  WS   /ws  ──── reading · status · health · alert ──────▶ React dashboard (:5173) │
                          └─────────────────────────────────────────────────────────────────────────────────┘
 ml/: collect.py → generate_dataset.py → train_v2.ipynb → models/model_v2.joblib → evaluate.py → reports/eval_v2.md
+
+Other data sources (one driver per connection, any sensor set per machine):
+  pi-agent (:4840 on the Pi, :4842 simulated) ──OPC UA──▶  ┐
+  ifm AL1342 / emulator (:5020)            ──Modbus TCP─▶  ├─ backend FleetManager ─▶ same pipeline as above
+  ifm AL1350/52 / emulator (:8081)         ──IoT Core──▶   ┘   (new machines: learn baseline → Train → scored)
 ```
 
 ## Status: 60 % milestone (Phase 2)
@@ -31,7 +38,10 @@ ml/: collect.py → generate_dataset.py → train_v2.ipynb → models/model_v2.j
 | Alert engine (AI, plant limits, system), acknowledge / resolve / auto-resolve, webhook | ✅ |
 | Fleet page, machine page, digital twin, health chart with alert markers, alerts page, toasts | ✅ |
 | Evaluation report (lead time over 20+ cycles, false alarms per hour, Spearman ρ, AI4I) | ✅ |
-| Tests: 70 unit tests + end-to-end smoke test | ✅ |
+| Tests: 90 unit tests + end-to-end smoke test (passed 3/3 on the v2 model) | ✅ |
+| **Phase 2B:** UI/UX overhaul (sidebar, back button, tabs, events timeline, CSV, bulk alert actions) | ✅ |
+| **Phase 2B:** add/edit/delete machines from the UI, any sensors, OPC UA / Modbus TCP / ifm IoT Core | ✅ |
+| **Phase 2B:** Raspberry Pi 4B agent + load-aware model; ifm IO-Link master emulator | ✅ |
 | Auth, OPC UA security, Dockerfiles, CI, RUL model, ONNX, email/SMS | ⏳ Phase 3 |
 
 ## Prerequisites
@@ -44,18 +54,76 @@ ml/: collect.py → generate_dataset.py → train_v2.ipynb → models/model_v2.j
 ```bash
 # one-off setup
 npm install                                   # root dev runner (concurrently)
-npm --prefix simulator install && npm --prefix backend install && npm --prefix frontend install
+npm --prefix simulator install && npm --prefix backend install && npm --prefix frontend install && npm --prefix pi-agent install
 cd ml && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.txt && cd ..   # macOS/Linux: .venv/bin/pip
 
 # every time
 npm run db      # Postgres in Docker (schema + M1 created on first start; the backend applies migrations)
-npm run dev     # simulator + backend + scorer + frontend   ->  http://localhost:5173
-npm test        # vitest (simulator, backend) + pytest (ml)
+npm run dev     # simulator, simulated Pi, ifm emulator, backend, scorer, frontend  ->  http://localhost:5173
+node scripts/add-demo-machines.mjs   # once: adds PI1 (simulated Pi), VIB1 (Modbus), IOT1 (IoT Core) via the API
+npm test        # vitest (simulator, backend, pi-agent) + pytest (ml)
 npm run smoke   # end-to-end check against the running stack (~7 min)
 ```
 
 Port 5432 taken by a local Postgres? `echo PG_PORT=5433 > .env`, then set `DATABASE_URL` in `backend/.env` and
 `DATABASE_URL_PY` in `ml/.env` to port 5433.
+
+## Adding a machine (any sensors)
+
+**Machines → + Add machine** walks through four steps:
+
+1. **Type**: Pump, Raspberry Pi 4B, ifm AL1342 (Modbus TCP), ifm IO-Link master with IoT Core (JSON), or Custom.
+   A type is a template (`backend/profiles/*.json`): a preset sensor list, the twin diagram and the model recipe.
+2. **Name & connection**: pick an existing connection or create one: an OPC UA endpoint, a Modbus TCP host/port/unit,
+   or an IoT Core URL. **Test connection** shows what the device answers. For pumps on the simulator you can tick
+   *Create a new simulated pump* (the simulator adds it live through `Simulator.AddMachine`).
+3. **Sensors**: edit the preset list or add your own. Each sensor has a key, label, unit, where to read it
+   (OPC UA NodeId · Modbus table/register/type/bit field/scale · IO-Link port/bit offset/length/signed/scale),
+   an optional alarm limit with a clear value (hysteresis), *value* or *flag (0/1)*, and *use in model*.
+   For OPC UA, **Browse server** walks the address space; click a value to add it.
+4. **Review & create**. The machine is read immediately, without a restart.
+
+A new machine starts in **learning** mode: plant-limit and flag alerts work at once; health, risk and AI alerts start
+after **Train model** (Settings tab), which learns its normal behaviour from its own healthy data (no failure
+examples needed: Isolation Forest + Mahalanobis with an envelope mapping). Edit, disable or delete machines from
+their Settings tab or the Machines page.
+
+| Device | How it is read | Notes |
+|---|---|---|
+| Predict-Twin simulator | OPC UA `opc.tcp://localhost:4840/UA/PredictTwin` | pumps M1-M3 + any you add |
+| Raspberry Pi 4B | OPC UA from `pi-agent` on the Pi (`:4840`) | see [pi-agent/README.md](pi-agent/README.md); `npm --prefix pi-agent run simulate` = simulated Pi on `:4842` |
+| ifm AL1342 (8-port IO-Link master) | **Modbus TCP** | register addresses come from the AL1342 manual, bit layouts from each sensor's IODD; the template matches the emulator and is an example |
+| ifm AL1350 / AL1352 and other IoT Core masters | **HTTP/JSON** `getdatamulti` on `/iolinkmaster/port[n]/iolinkdevice/pdin` | bit offsets per IODD |
+| ifm SolutionBlock (AL15xx), PLCs, other OPC UA servers | OPC UA | browse and click the values |
+
+The **ifm emulator** (`npm --prefix simulator run sim:ifm`, started by `npm run dev`) serves a vibration sensor on
+port 1 and a temperature sensor on port 2 over both Modbus TCP (`:5020`) and IoT Core JSON (`:8081`). Make its
+bearing wear: `curl -X POST localhost:8081/sim -d "{\"degrading\":true}"`; new bearing: `-d "{\"reset\":true}"`.
+
+### Raspberry Pi 4B
+
+The Pi publishes CPU temperature, load, load average, clock, core voltage, memory, SD usage and the firmware's
+under-voltage / frequency-capped / throttled / soft-temperature-limit flags. Its model is **load-aware**: it learns
+the temperature the Pi should have for its load (polynomial fit of temperature on load and clock) and scores the
+**excess temperature** together with load and clock, so a busy Pi is normal and a Pi that is hot *for its load*
+(broken fan, dust, blocked airflow) is not. Throttling and under-voltage raise rule alerts straight from the flags.
+On a simulated Pi the Settings tab has **Break the fan**, **Use a weak charger** and a load selector.
+
+Fault experiments: `node scripts/pi-fan-experiment.mjs PI1` (simulated Pi: uses the knobs; real Pi: tells you when to
+unplug the fan) reports when the AI warned versus when the Pi's own soft-temperature-limit / throttle flags fired.
+The baseline must cover every load level rising *and* falling (temperature lags load by minutes), which is why the
+model also uses the 5-minute load average and `baseline.sh` runs two rounds.
+
+### Results on the new machine types (emulated hardware)
+
+| Machine (protocol) | Fault | AI alert | First plant limit / device flag |
+|---|---|---|---|
+| VIB1 (Modbus TCP, AL1342 emulator) | bearing wear, ~6 min to failure | health < 80 % at **+42 s** | ISO vibration 7.1 mm/s at +366 s |
+| IOT1 (IoT Core JSON emulator) | same bearing | health < 80 % at **+47 s** | ISO vibration 7.1 mm/s at +366 s |
+
+A machine trained only on its own healthy data reports *distance from normal*: health falls quickly once the
+machine leaves its normal envelope and is not a graded remaining-life gauge. Graded health (as for the pumps) needs
+run-to-failure history to calibrate.
 
 ## Configuration
 
@@ -73,6 +141,8 @@ Port 5432 taken by a local Postgres? `echo PG_PORT=5433 > .env`, then set `DATAB
 | | `SCORER_URL` | `http://localhost:8000` | scoring service |
 | | `SCORE_INTERVAL_MS` / `SCORE_WINDOW_S` / `SCORE_MIN_ROWS` / `SCORE_TIMEOUT_MS` | 5000 / 300 / 30 / 4000 | scoring loop |
 | | `ALERT_WEBHOOK_URL` | — | optional: receives a JSON POST per raised alert |
+| pi-agent | `MACHINE` / `PORT` / `SIMULATE` | PI1 / 4840 (4842 simulated) / – | see pi-agent/README.md |
+| ifm emulator | `MODBUS_PORT` / `IOTCORE_PORT` / `MINUTES_TO_FAILURE` | 5020 / 8081 / 6 | |
 | ml | `MODEL_PATH` | `models/model_v2.joblib` | fallback model (per machine: `models/<name>_v2.joblib`; else v1) |
 | | `DATABASE_URL_PY` | `postgresql+psycopg2://…:5432/predict_twin` | for `generate_dataset.py --source db` |
 | | `BACKEND_URL` | `http://localhost:4000` | for `collect.py` |
@@ -114,7 +184,13 @@ temp = 55 + 25·w^1.5   vib = 1.8 + 6·w²   curr = 12 + 3.5·w   rpm = 1480 −
 | POST | `/api/machines/:id/mode` · `/speed` · `/reset` | simulator control (reset also resolves the machine's alerts) |
 | GET | `/api/alerts?status=active,acknowledged&machineId&limit` | alert list |
 | POST | `/api/alerts/:id/ack` `{ "by": "operator" }` · `/api/alerts/:id/resolve` | 409 if already resolved |
-| GET | `/api/config/limits` | plant limits + AI thresholds |
+| GET | `/api/config/limits` | plant limits + AI thresholds (pump defaults) |
+| GET/POST | `/api/machines` · PATCH/DELETE `/api/machines/:id` · GET `/api/machines/:id/config` | configurable machines and their sensors |
+| GET/POST | `/api/machines/:id/model` · `/api/machines/:id/train` | learning progress; train on the machine's healthy data |
+| POST | `/api/machines/:id/knob` `{key, value}` | simulated machines' knobs (simulated Pi: fanOk, targetLoad, underVoltage) |
+| GET | `/api/machines/:id/events` | timeline: resets, mode changes, connection changes, model trained, alerts |
+| GET | `/api/profiles` | machine templates |
+| GET/POST/PATCH/DELETE | `/api/connections` · POST `/api/connections/test` · GET `/api/connections/:id/browse?nodeId=` | data sources |
 | WS | `/ws` | `reading`, `status`, `health`, `alert` messages, each with `machineId` |
 
 ### Alert rules

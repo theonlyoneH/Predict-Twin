@@ -29,6 +29,7 @@ const VARS: { name: string; key: keyof PiMetrics; type: 'Double' | 'Boolean'; un
   { name: 'CpuTemp', key: 'cpuTemp', type: 'Double', unit: '°C' },
   { name: 'CpuLoad', key: 'cpuLoad', type: 'Double', unit: '%' },
   { name: 'LoadAvg1', key: 'loadAvg1', type: 'Double', unit: '' },
+  { name: 'LoadAvg5', key: 'loadAvg5', type: 'Double', unit: '' },
   { name: 'CpuFreq', key: 'cpuFreq', type: 'Double', unit: 'MHz' },
   { name: 'CoreVolts', key: 'coreVolts', type: 'Double', unit: 'V' },
   { name: 'MemUsed', key: 'memUsed', type: 'Double', unit: '%' },

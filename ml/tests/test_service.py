@@ -138,6 +138,7 @@ def test_train_then_score_new_machine(model_dir):
     assert r.status_code == 200, r.text
     rep = r.json()["report"]
     assert rep["holdout_samples_below_80"] == 0
+    assert rep["holdout_early_warning_samples"] == 0
     assert (model_dir / "PI9.joblib").exists()
 
     healthy = c.post("/score", json={"machine": "PI9", "profile": "raspberry-pi-4b", "readings": _pi_rows(300, seed=5)}).json()

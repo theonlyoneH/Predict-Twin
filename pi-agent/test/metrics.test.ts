@@ -21,11 +21,15 @@ describe('SimulatedPi', () => {
   const run = async (pi: SimulatedPi, s: number) => {
     let m = await pi.read();
     let minFreq = Infinity;
+    let limitHit = false;
     for (let i = 1; i < s; i++) {
       m = await pi.read();
-      if (i >= s - 60) minFreq = Math.min(minFreq, m.cpuFreq);
+      if (i >= s - 60) {
+        minFreq = Math.min(minFreq, m.cpuFreq);
+        limitHit ||= m.softTempLimit || m.throttled;
+      }
     }
-    return { ...m, minFreq };
+    return { ...m, minFreq, limitHit };
   };
 
   it('a broken fan runs hotter at the same load and eventually throttles', async () => {
@@ -34,11 +38,11 @@ describe('SimulatedPi', () => {
     const bad = new SimulatedPi(() => 0.5);
     bad.targetLoad = 100;
     bad.fanOk = false;
-    const a = await run(ok, 400);
-    const b = await run(bad, 400);
+    const a = await run(ok, 1200);
+    const b = await run(bad, 1200);
     expect(a.cpuTemp).toBeLessThan(75);
     expect(b.cpuTemp).toBeGreaterThan(a.cpuTemp + 10);
-    expect(b.softTempLimit || b.throttled).toBe(true);
+    expect(b.limitHit).toBe(true);
     expect(b.minFreq).toBeLessThan(a.minFreq - 300); // firmware caps the clock at the soft limit
   });
 

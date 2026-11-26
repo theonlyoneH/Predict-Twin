@@ -9,7 +9,7 @@ load**: a Pi that is hot because it is busy is fine; a Pi that is too hot *for t
 |---|---|---|
 | `CpuTemp` | `/sys/class/thermal/thermal_zone0/temp` | °C |
 | `CpuLoad` | `/proc/stat` deltas (all cores) | % |
-| `LoadAvg1` | 1-minute load average | – |
+| `LoadAvg1`, `LoadAvg5` | 1- and 5-minute load average | – |
 | `CpuFreq` | `scaling_cur_freq` | MHz |
 | `CoreVolts` | `vcgencmd measure_volts core` | V |
 | `MemUsed`, `DiskUsed` | `/proc/meminfo`, `statfs /` | % |

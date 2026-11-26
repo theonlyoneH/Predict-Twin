@@ -10,6 +10,7 @@ export interface PiMetrics {
   cpuTemp: number; // °C
   cpuLoad: number; // % over the last tick, all cores
   loadAvg1: number;
+  loadAvg5: number;
   cpuFreq: number; // MHz
   coreVolts: number; // V
   memUsed: number; // %
@@ -97,6 +98,7 @@ export class RealPi {
       cpuTemp: readNum('/sys/class/thermal/thermal_zone0/temp', 1000) ?? NaN,
       cpuLoad: total > 0 ? (100 * busy) / total : 0,
       loadAvg1: os.loadavg()[0],
+      loadAvg5: os.loadavg()[1],
       cpuFreq: readNum('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq', 1000) ?? NaN,
       coreVolts: this.voltsCache,
       memUsed: mem,
@@ -120,6 +122,7 @@ export class SimulatedPi {
   private temp = 45;
   private load = 5;
   private load1 = 0.2;
+  private load5 = 0.2;
   private t = 0;
   private readonly start = Date.now();
 
@@ -143,17 +146,19 @@ export class SimulatedPi {
     this.load += (target - this.load) * 0.5 + this.gauss(3);
     this.load = Math.min(100, Math.max(0, this.load));
     this.load1 += ((this.load / 100) * 4 - this.load1) / 60; // 1-min load average, 4 cores
+    this.load5 += ((this.load / 100) * 4 - this.load5) / 300; // 5-min load average
     const capped = this.temp >= 80;
     const throttled = this.temp >= 85 || this.underVoltage;
     const freq = throttled ? 600 : capped ? 1000 : this.load > 15 ? 1500 : 600;
     const power = 2.7 + 3.6 * (this.load / 100) * (freq / 1500); // W
     const rth = this.fanOk ? 6.2 : 11.5; // °C per W
     const ss = 25 + rth * power;
-    this.temp += (ss - this.temp) / 45 + this.gauss(0.15); // ~45 s thermal time constant
+    this.temp += (ss - this.temp) / 150; // ~150 s thermal time constant (SoC + heatsink mass)
     return {
-      cpuTemp: Math.round(this.temp * 10) / 10, // firmware reports 0.1 °C steps
+      cpuTemp: Math.round((this.temp + this.gauss(0.2)) * 10) / 10, // sensor noise; firmware reports 0.1 °C steps
       cpuLoad: this.load,
       loadAvg1: this.load1,
+      loadAvg5: this.load5,
       cpuFreq: freq + this.gauss(1),
       coreVolts: this.underVoltage ? 0.78 + this.gauss(0.005) : 0.85 + this.gauss(0.002),
       memUsed: 31 + 4 * (this.load / 100) + this.gauss(0.3),

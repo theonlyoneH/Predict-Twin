@@ -440,7 +440,7 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
 #
 # A new machine only has healthy data. We fit the same two signals as v2 on its own
 # sensors and calibrate the "failed" end heuristically from the healthy spread:
-#   * IF: s_anom = s_p99.9 + 3 * (s_p99.9 - s_p50)            (IF health 0 % there)
+#   * IF: s_anom = s_p99.9 + 9 * (s_p99.9 - s_p50): healthy p99.9 reads 90 %, 0 % far beyond it
 #   * MD "envelope" mapping: 100 % inside the healthy envelope (p99.9 of healthy d),
 #     falling linearly to 0 % at d_fail = 3 * d_env.
 # Optional load-aware residual (Raspberry Pi): learn target ~ poly2(inputs) on healthy data
@@ -515,7 +515,8 @@ def fit_unsupervised(
     }
     s = _rolling_median(-iforest.score_samples(Z), smoothing_s)
     p50, p999 = float(np.percentile(s, 50)), float(np.percentile(s, 99.9))
-    bundle["if_calib"] = {"s_p50_normal": p50, "s_p99_anom": p999 + 3 * max(p999 - p50, 1e-6)}
+    # Healthy p99.9 maps to 90 % IF health, safely above the 80 % early-warning line.
+    bundle["if_calib"] = {"s_p50_normal": p50, "s_p99_anom": p999 + 9 * max(p999 - p50, 1e-6)}
     d = _rolling_median(_md_parts(bundle, X)[2], smoothing_s)
     d_env = float(np.percentile(d, 99.9))
     bundle["md_calib"] = {

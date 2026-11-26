@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.7-phase2b (UI/UX, configurable machines, Raspberry Pi, ifm IO-Link masters)
+
+### Added
+- **UI/UX:** sidebar with live machine health, Back button + breadcrumbs, machine switcher (`[` / `]`), machine page
+  tabs (Overview / Sensors / Alerts / Events / Settings), theme toggle, connection-lost banner, confirm dialogs,
+  skeletons and empty states, fleet summary/search/filters/table view, CSV export, bulk alert actions, events timeline.
+- **Configurable machines:** add / edit / disable / delete machines from the UI (4-step wizard), any sensor set,
+  three connection types: **OPC UA** (with address-space browser), **Modbus TCP** (registers, 16/32-bit, float, bit
+  fields, scale/offset) and **ifm IoT Core JSON** (IO-Link pdin bit fields). Live reconfiguration, no restart.
+- **Templates** (`backend/profiles`): pump, Raspberry Pi 4B, ifm AL1342 (Modbus TCP), ifm IoT Core master, custom.
+- **Per-machine models:** new machines learn from their own healthy data (`POST /train`), learning progress in the UI;
+  plant-limit and flag alert rules generated per machine from its sensors.
+- **Raspberry Pi 4B agent** (`pi-agent/`): OPC UA server on the Pi (systemd install script, stress-ng baseline script),
+  `--simulate` thermal model with fan / load / power knobs; **load-aware** model (excess temperature over what the
+  load explains); Pi board twin.
+- **ifm IO-Link master emulator** (Modbus TCP + IoT Core) and `Simulator.AddMachine` for new simulated pumps.
+- Migrations 006 (machine events) and 007 (connections, machine_sensors, JSONB `readings`; `sensor_readings` kept as a view).
+
+### Changed / fixed
+- Readings are stored as JSONB values per machine-second; LiveReading carries `values` (pump keys still at top level).
+- OPC UA sensors are monitored with trigger StatusValueTimestamp: values that never change (flags, disk usage) still
+  complete a row every second instead of being forward-filled as "uncertain".
+- TypeScript configs use `moduleResolution: bundler` (VS Code's TypeScript 6 flagged `node` as deprecated).
+
+### Deviations from PLAN_PHASE2B.md
+- **Pi agent in Node/TypeScript instead of Python:** reuses the simulator's OPC UA stack; no new Python wheels on
+  Windows (Smart App Control) and Node 20 runs fine on a Pi 4B.
+- **Pi model:** instead of a separate gradient-boosted regressor, a degree-2 polynomial ridge fit of temperature on
+  load/clock gives the residual; it is part of the same bundle and scored with IF + Mahalanobis.
+- **ifm AL1342 speaks Modbus TCP, not OPC UA** (per its datasheet), so a Modbus driver and an IoT Core driver were
+  added. The AL1342 template's register addresses match the emulator and must be adapted from the device manual.
+
+
 ## v0.6-phase2 (Phase 2: 30 % → 60 %)
 
 ### Added

@@ -9,15 +9,17 @@
   "defaultPrefix": "PI1",
   "addressHelp": "OPC UA NodeIds published by pi-agent. {prefix} is the agent's machine name (default PI1).",
   "model": {
-    "features": ["cpu_temp", "load_1m", "cpu_load", "cpu_freq"],
-    "residual": { "target": "cpu_temp", "inputs": ["load_1m", "cpu_load", "cpu_freq"], "name": "temp_excess" },
+    "features": ["cpu_temp", "load_1m", "load_5m", "cpu_load", "cpu_freq"],
+    "residual": { "target": "cpu_temp", "inputs": ["load_1m", "load_5m", "cpu_load", "cpu_freq"], "name": "temp_excess" },
     "baselineMinutes": 30,
+    "baselineNote": "Temperature follows load with a lag of minutes, so the model also uses the 5-minute load average; the baseline must cover every load level, rising and falling (baseline.sh does two rounds).",
     "baselineHelp": "Run pi-agent/baseline.sh on the Pi (stress-ng at 0/25/50/75/100 % load) while the backend collects, then click Train."
   },
   "sensors": [
     { "key": "cpu_temp", "label": "CPU temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.CpuTemp" }, "limitOp": ">", "limitValue": 80, "limitClear": 75, "twinPart": "soc" },
     { "key": "cpu_load", "label": "CPU load", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.CpuLoad" }, "twinPart": "soc" },
     { "key": "load_1m", "label": "Load average (1 min)", "unit": "", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.LoadAvg1" }, "twinPart": "soc" },
+    { "key": "load_5m", "label": "Load average (5 min)", "unit": "", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.LoadAvg5" }, "twinPart": "soc" },
     { "key": "cpu_freq", "label": "CPU clock", "unit": "MHz", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.CpuFreq" }, "twinPart": "soc" },
     { "key": "core_volts", "label": "Core voltage", "unit": "V", "digits": 3, "address": { "nodeId": "ns=1;s={prefix}.CoreVolts" }, "modelFeature": false, "twinPart": "power" },
     { "key": "mem_used", "label": "Memory used", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.MemUsed" }, "modelFeature": false, "limitOp": ">", "limitValue": 90, "limitClear": 85, "twinPart": "ram" },
