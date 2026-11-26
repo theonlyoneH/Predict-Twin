@@ -1,0 +1,223 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RingBuffer } from '../src/scoring/ringBuffer';
+import { newResults, ScoringWorker, type ScorerResult, type WorkerOptions } from '../src/scoring/worker';
+import type { HealthResult, LiveReading, ScorerState } from '../src/types';
+
+const T0 = Date.parse('2026-12-01T10:00:00Z');
+const iso = (s: number) => new Date(T0 + s * 1000).toISOString();
+
+function reading(machineId: number, s: number, quality = 0): LiveReading {
+  return { machineId, ts: iso(s), temperature: 55, vibration: 1.8, current: 12, rpm: 1480, quality, simMode: 'normal', simWear: 0 };
+}
+
+function result(s: number, warmup = false): ScorerResult {
+  return {
+    ts: iso(s),
+    anomaly_score: 0.45,
+    if_health: 99,
+    early_warning: false,
+    md_score: 1.9,
+    health_pct: 98,
+    failure_risk: 1,
+    contributions: { temperature: 0.25, vibration: 0.25, current: 0.25, rpm: 0.25 },
+    deviation_sigma: { temperature: 0.5, vibration: 0.5, current: 0.5, rpm: 0.5 },
+    warmup,
+  };
+}
+
+/** A fake /score that echoes one result per reading (first 29 flagged warmup). */
+function echoScorer() {
+  return vi.fn(async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init!.body));
+    const results = body.readings.map((r: { ts: string }, i: number) => ({ ...result(0, i < 29), ts: r.ts }));
+    return new Response(JSON.stringify({ model_version: 'v2', results, latest: { ttf_wall_s: null, ttf_real_s: 1234 } }), {
+      status: 200,
+    });
+  });
+}
+
+function makeWorker(over: Partial<WorkerOptions> = {}) {
+  const stored: HealthResult[] = [];
+  const health: HealthResult[] = [];
+  const states: ScorerState[] = [];
+  let now = T0;
+  const w = new ScoringWorker({
+    scorerUrl: 'http://scorer',
+    intervalMs: 5000,
+    minRows: 30,
+    windowS: 300,
+    timeoutMs: 4000,
+    getMachines: () => [{ id: 1, name: 'M1', available: true, speedFactor: 51840 }],
+    store: async (rows) => {
+      stored.push(...rows);
+    },
+    onHealth: (h) => health.push(h),
+    onScorerState: (s) => states.push(s),
+    fetchImpl: echoScorer() as unknown as typeof fetch,
+    now: () => now,
+    log: () => undefined,
+    ...over,
+  });
+  return { w, stored, health, states, advance: (ms: number) => (now += ms) };
+}
+
+describe('RingBuffer', () => {
+  it('keeps insertion order and drops the oldest past capacity', () => {
+    const b = new RingBuffer<number>(3);
+    [1, 2, 3, 4, 5].forEach((x) => b.push(x));
+    expect(b.toArray()).toEqual([3, 4, 5]);
+    expect(b.size).toBe(3);
+    expect(b.last()).toBe(5);
+    b.clear();
+    expect(b.toArray()).toEqual([]);
+    expect(b.last()).toBeUndefined();
+  });
+
+  it('rejects a non-positive capacity', () => {
+    expect(() => new RingBuffer(0)).toThrow();
+  });
+});
+
+describe('newResults', () => {
+  it('keeps only results after the last stored ts and outside warm-up', () => {
+    const rs = [result(1, true), result(2), result(3), result(4)];
+    expect(newResults(rs, undefined).map((r) => r.ts)).toEqual([iso(2), iso(3), iso(4)]);
+    expect(newResults(rs, T0 + 3000).map((r) => r.ts)).toEqual([iso(4)]);
+  });
+});
+
+describe('ScoringWorker', () => {
+  it('buffers only usable readings, in increasing ts order, up to capacity', () => {
+    const { w } = makeWorker({ capacity: 600 });
+    w.push(reading(1, 0));
+    w.push(reading(1, 1, 2)); // bad quality
+    w.push({ ...reading(1, 2), rpm: null });
+    w.push(reading(1, 0)); // duplicate ts
+    w.push(reading(1, 3, 1)); // uncertain is fine
+    expect(w.bufferSize(1)).toBe(2);
+    for (let s = 4; s < 700; s++) w.push(reading(1, s));
+    expect(w.bufferSize(1)).toBe(600);
+  });
+
+  it('does not score below minRows', async () => {
+    const fetchImpl = echoScorer();
+    const { w, stored } = makeWorker({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (let s = 0; s < 29; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(stored).toHaveLength(0);
+  });
+
+  it('stores only new, non-warm-up results and broadcasts the newest with TTF', async () => {
+    const fetchImpl = echoScorer();
+    const { w, stored, health, states } = makeWorker({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(stored.map((r) => r.ts)).toEqual(Array.from({ length: 11 }, (_, i) => iso(29 + i)));
+    expect(health).toHaveLength(1);
+    expect(health[0].ts).toBe(iso(39));
+    expect(health[0].ttfRealS).toBe(1234);
+    expect(stored[0].ttfRealS).toBeNull();
+    expect(states).toEqual(['up']);
+
+    for (let s = 40; s < 45; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(stored.slice(11).map((r) => r.ts)).toEqual([iso(40), iso(41), iso(42), iso(43), iso(44)]);
+    const body = JSON.parse(String(fetchImpl.mock.calls[1][1]!.body));
+    expect(body).toMatchObject({ machine: 'M1', speed_factor: 51840 });
+  });
+
+  it('sends only the last windowS seconds', async () => {
+    const fetchImpl = echoScorer();
+    const { w } = makeWorker({ fetchImpl: fetchImpl as unknown as typeof fetch, windowS: 60 });
+    for (let s = 0; s < 200; s++) w.push(reading(1, s));
+    await w.tick();
+    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]!.body));
+    expect(body.readings).toHaveLength(60);
+    expect(body.readings[0].ts).toBe(iso(140));
+  });
+
+  it('reset clears the buffer and lastScoredTs', async () => {
+    const { w, stored } = makeWorker();
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    w.reset(1);
+    expect(w.bufferSize(1)).toBe(0);
+    expect(w.getLatest(1)).toBeUndefined();
+    for (let s = 100; s < 135; s++) w.push(reading(1, s));
+    stored.length = 0;
+    await w.tick();
+    // warm-up applies again after reset: first result is the 30th new reading
+    expect(stored[0].ts).toBe(iso(129));
+  });
+
+  it('scorer down: sets state, backs off, never throws, then recovers', async () => {
+    let up = false;
+    const flaky = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!up) throw new TypeError('fetch failed');
+      return echoScorer()(url, init);
+    });
+    const { w, states, advance, stored } = makeWorker({ fetchImpl: flaky as unknown as typeof fetch });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+
+    await expect(w.tick()).resolves.toBeUndefined();
+    expect(w.getState()).toBe('down');
+    expect(states).toEqual(['down']);
+    expect(flaky).toHaveBeenCalledTimes(1);
+
+    await w.tick(); // still inside the 5 s backoff: no request
+    expect(flaky).toHaveBeenCalledTimes(1);
+
+    advance(5_001);
+    await w.tick(); // second failure: backoff doubles to 10 s
+    expect(flaky).toHaveBeenCalledTimes(2);
+    advance(5_001);
+    await w.tick();
+    expect(flaky).toHaveBeenCalledTimes(2);
+
+    up = true;
+    advance(5_000);
+    await w.tick();
+    expect(w.getState()).toBe('up');
+    expect(states).toEqual(['down', 'up']);
+    expect(stored.length).toBeGreaterThan(0);
+  });
+
+  it('a 4xx (bad request) is logged but does not mark the scorer down', async () => {
+    const bad = vi.fn(async () => new Response('{"detail":"bad"}', { status: 422 }));
+    const log = vi.fn();
+    const { w, states } = makeWorker({ fetchImpl: bad as unknown as typeof fetch, log });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(states).toEqual(['up']);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('422'));
+  });
+
+  it('a store failure does not mark the scorer down', async () => {
+    const { w, states } = makeWorker({
+      store: async () => {
+        throw new Error('db down');
+      },
+    });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(states).toEqual(['up']);
+  });
+
+  it('skips a tick while the previous one is still running', async () => {
+    let release!: () => void;
+    const slow = vi.fn(
+      (url: string, init?: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          release = () => resolve(echoScorer()(url, init) as unknown as Response);
+        }),
+    );
+    const { w } = makeWorker({ fetchImpl: slow as unknown as typeof fetch });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    const first = w.tick();
+    await w.tick();
+    expect(slow).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+  });
+});

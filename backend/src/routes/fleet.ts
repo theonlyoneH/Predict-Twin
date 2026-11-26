@@ -3,7 +3,7 @@ import { QueryTypes } from 'sequelize';
 import { Machine, sequelize } from '../models';
 import type { OpcFleetClient } from '../opcClient';
 import type { AlertSeverity, HealthResult, LiveReading } from '../types';
-import { wrap } from './machines';
+import { wrap } from './util';
 
 export interface FleetProviders {
   /** Latest health row per machine (null until the scorer has produced one). */

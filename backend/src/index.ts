@@ -1,14 +1,18 @@
 import http from 'node:http';
 import cors from 'cors';
 import express from 'express';
+import { Op } from 'sequelize';
 import { config } from './config';
 import { migrate } from './db/migrate';
 import { Ingestor } from './ingest';
-import { enabledMachines, initDb, sequelize } from './models';
+import { enabledMachines, initDb, SensorReading, sequelize } from './models';
 import { OpcFleetClient } from './opcClient';
 import { fleetRouter } from './routes/fleet';
-import { errorHandler, machinesRouter } from './routes/machines';
-import type { LiveReading, WsMessage } from './types';
+import { extendWithHealth } from './routes/health';
+import { errorHandler, machinesRouter, toLive } from './routes/machines';
+import { insertHealth, latestHealth } from './scoring/store';
+import { ScoringWorker } from './scoring/worker';
+import type { HealthResult, LiveReading, WsMessage } from './types';
 import { createWsHub } from './ws';
 
 async function main(): Promise<void> {
@@ -24,6 +28,29 @@ async function main(): Promise<void> {
   const ingestor = new Ingestor(config.ingestFlushMs);
   const liveLatest = new Map<number, LiveReading>();
 
+  const worker = new ScoringWorker({
+    scorerUrl: config.scorerUrl,
+    intervalMs: config.scoreIntervalMs,
+    minRows: config.scoreMinRows,
+    windowS: config.scoreWindowS,
+    timeoutMs: config.scoreTimeoutMs,
+    getMachines: () =>
+      fleet.allStatuses().map((s) => ({ id: s.machineId, name: s.name, available: s.available && s.connected, speedFactor: s.speedFactor })),
+    store: insertHealth,
+    onHealth: (h: HealthResult) => hub.broadcast({ type: 'health', ...h }),
+    onScorerState: (s) => {
+      console.log(`[scoring] scorer ${s}`);
+      fleet.setScorerState(s);
+    },
+  });
+
+  // Resume scoring right after a restart: seed each buffer with recent readings from the DB.
+  const since = new Date(Date.now() - config.scoreWindowS * 1000);
+  for (const m of machines) {
+    const rows = await SensorReading.findAll({ where: { machineId: m.id, ts: { [Op.gte]: since } }, order: [['ts', 'ASC']] });
+    worker.seed(m.id, rows.map(toLive));
+  }
+
   const app = express();
   app.use(cors());
   app.use(express.json());
@@ -34,16 +61,29 @@ async function main(): Promise<void> {
       // Phase-1 shape kept for compatibility: global connection + first machine's live fields.
       opc: { ...(statuses[0] ?? {}), connected: fleet.isConnected(), endpoint: fleet.getEndpoint() },
       machines: statuses,
-      scorer: statuses[0]?.scorer ?? 'unknown',
+      scorer: worker.getState(),
+      scorerUrl: config.scorerUrl,
       wsClients: hub.clientCount(),
     });
   });
-  app.use('/api/machines', machinesRouter(fleet));
+  app.use('/api/machines', machinesRouter(fleet, { extend: extendWithHealth }));
   app.use(
     '/api/fleet',
     fleetRouter(
       fleet,
-      { latestHealth: async () => new Map(), alertSummary: async () => new Map() },
+      {
+        latestHealth: async (ids) => {
+          const out = new Map<number, HealthResult>();
+          const missing = ids.filter((id) => {
+            const h = worker.getLatest(id);
+            if (h) out.set(id, h);
+            return !h;
+          });
+          for (const [id, h] of await latestHealth(missing)) out.set(id, h);
+          return out;
+        },
+        alertSummary: async () => new Map(),
+      },
       liveLatest,
     ),
   );
@@ -57,22 +97,30 @@ async function main(): Promise<void> {
   fleet.on('reading', (r: LiveReading) => {
     liveLatest.set(r.machineId, r);
     ingestor.push(r);
+    worker.push(r);
     hub.broadcast({ type: 'reading', machineId: r.machineId, data: r });
   });
   fleet.on('status', (s) => {
     console.log(`[opc] ${s.name} connected=${s.connected} available=${s.available} mode=${s.mode} speedFactor=${s.speedFactor}`);
     hub.broadcast({ type: 'status', machineId: s.machineId, data: s });
   });
+  fleet.on('reset', (machineId: number) => {
+    console.log(`[opc] machine ${machineId} reset: scoring history cleared`);
+    worker.reset(machineId);
+  });
 
   ingestor.start();
+  worker.start();
   await new Promise<void>((resolve) => server.listen(config.port, resolve));
   console.log(`[api] listening on http://localhost:${config.port}  (WebSocket at ws://localhost:${config.port}/ws)`);
+  console.log(`[scoring] scorer ${config.scorerUrl}, every ${config.scoreIntervalMs} ms, window ${config.scoreWindowS} s`);
 
   // Don't block the API on the OPC server being up: connect() retries forever.
   fleet.start().catch((err) => console.error('[opc] failed to start', err));
 
   const shutdown = async () => {
     console.log('[api] shutting down');
+    worker.stop();
     await ingestor.stop();
     await fleet.stop().catch(() => undefined);
     await hub.close();

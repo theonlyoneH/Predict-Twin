@@ -197,7 +197,11 @@ export class OpcFleetClient extends EventEmitter {
       monitor('SpeedFactor', 500, (dv) => this.patch(m.id, { speedFactor: dv.value?.value ?? null }));
       // Ground truth is optional: a real machine (or older simulator) won't have it.
       monitor('Sim.Wear', 500, (dv) => {
+        const prev = s.wear;
         s.wear = severity(dv.statusCode) === 0 ? (dv.value?.value ?? null) : null;
+        // Wear jumping back to 0 means the part was replaced, also when Reset() was
+        // called from outside this backend (e.g. UaExpert).
+        if (prev != null && prev > 0 && s.wear === 0) this.emit('reset', m.id);
       });
     }
 
