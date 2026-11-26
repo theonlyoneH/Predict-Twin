@@ -175,12 +175,16 @@ export class AlertService {
     return rowToAlert(row);
   }
 
-  async list(opts: { statuses?: AlertStatus[]; machineId?: number; limit: number }): Promise<AlertDto[]> {
+  async list(opts: { statuses?: AlertStatus[]; machineId?: number; limit: number; from?: Date | null }): Promise<AlertDto[]> {
     const where: string[] = [];
     const rep: Record<string, unknown> = { limit: opts.limit };
     if (opts.statuses?.length) {
       where.push('status IN (:statuses)');
       rep.statuses = opts.statuses;
+    }
+    if (opts.from) {
+      where.push('raised_at >= :from');
+      rep.from = opts.from;
     }
     if (opts.machineId) {
       where.push('machine_id = :machineId');

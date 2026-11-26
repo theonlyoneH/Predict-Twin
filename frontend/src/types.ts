@@ -133,3 +133,12 @@ export const BAND_LABEL: Record<Band, { icon: string; label: string }> = {
   warning: { icon: '▲', label: 'Degraded' },
   critical: { icon: '✕', label: 'Critical' },
 };
+
+export interface TimelineEvent {
+  ts: string;
+  kind: 'reset' | 'mode' | 'speed' | 'connection_lost' | 'connection_restored' | 'alert_raised' | 'alert_acknowledged' | 'alert_resolved';
+  title: string;
+  detail: Record<string, unknown> | null;
+  severity?: AlertSeverity;
+  alertId?: number;
+}

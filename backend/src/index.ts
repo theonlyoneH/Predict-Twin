@@ -6,6 +6,7 @@ import { LIMITS } from './alerts/rules';
 import { AlertService } from './alerts/service';
 import { config } from './config';
 import { migrate } from './db/migrate';
+import { EventLog } from './events';
 import { Ingestor } from './ingest';
 import { enabledMachines, initDb, Machine, SensorReading, sequelize } from './models';
 import { OpcFleetClient } from './opcClient';
@@ -30,6 +31,7 @@ async function main(): Promise<void> {
   );
   const ingestor = new Ingestor(config.ingestFlushMs);
   const liveLatest = new Map<number, LiveReading>();
+  const events = new EventLog();
 
   const worker = new ScoringWorker({
     scorerUrl: config.scorerUrl,
@@ -87,6 +89,14 @@ async function main(): Promise<void> {
       extend: (router) => {
         extendWithHealth(router);
         extendWithAlerts(alerts)(router);
+        router.get('/:id/events', async (req, res, next) => {
+          try {
+            const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+            res.json(await events.timeline((res.locals.machine as Machine).id, limit));
+          } catch (err) {
+            next(err);
+          }
+        });
       },
     }),
   );
@@ -127,10 +137,12 @@ async function main(): Promise<void> {
   fleet.on('status', (s) => {
     console.log(`[opc] ${s.name} connected=${s.connected} available=${s.available} mode=${s.mode} speedFactor=${s.speedFactor}`);
     hub.broadcast({ type: 'status', machineId: s.machineId, data: s });
+    events.onStatus(s);
   });
   fleet.on('reset', (machineId: number) => {
     console.log(`[opc] machine ${machineId} reset: scoring history cleared`);
     worker.reset(machineId);
+    events.record(machineId, 'reset');
     Machine.update({ lastResetAt: new Date() }, { where: { id: machineId } }).catch((err) => console.error('[db] last_reset_at', err));
     alerts.onReset(machineId).catch((err) => console.error('[alerts] reset failed', err));
   });

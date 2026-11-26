@@ -78,3 +78,12 @@ export function onOpenChange(fn: OpenFn): () => void {
     openSubs.delete(fn);
   };
 }
+
+/** Skip the backoff wait and reconnect immediately. */
+export function reconnectNow(): void {
+  if (ws) return;
+  window.clearTimeout(timer);
+  timer = undefined;
+  retry = 0;
+  connect();
+}

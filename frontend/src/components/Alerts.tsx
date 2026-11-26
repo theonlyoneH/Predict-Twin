@@ -1,18 +1,19 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { subscribe } from '../live';
 import type { Alert, AlertSeverity } from '../types';
+import { downloadCsv, fmtDateTime } from '../util';
 import { ruleLabel } from './HealthChart';
+import { IconCheck, IconDownload, IconX } from './icons';
+import { Button, EmptyState, Skeleton, useConfirm } from './ui';
 
 export const SEVERITY: Record<AlertSeverity, { icon: string; label: string }> = {
   info: { icon: 'ℹ', label: 'Info' },
   warning: { icon: '▲', label: 'Warning' },
   critical: { icon: '✕', label: 'Critical' },
 };
-const SOURCE: Record<Alert['source'], string> = { ai: 'AI', threshold: 'Plant limit', system: 'System' };
-
-const timeFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const SOURCE: Record<Alert['source'], string> = { ai: 'AI model', threshold: 'Plant limit', system: 'System' };
 
 export function SeverityBadge({ severity }: { severity: AlertSeverity }) {
   const s = SEVERITY[severity];
@@ -23,86 +24,197 @@ export function SeverityBadge({ severity }: { severity: AlertSeverity }) {
   );
 }
 
+function statusText(a: Alert): string {
+  if (a.status === 'resolved') return `Resolved${a.resolvedReason ? ` · ${a.resolvedReason}` : ''}`;
+  if (a.status === 'acknowledged') return `Acknowledged${a.acknowledgedBy ? ` · ${a.acknowledgedBy}` : ''}`;
+  return 'Active';
+}
+
 interface TableProps {
   alerts: Alert[] | null;
   names: Record<number, string>;
   showMachine?: boolean;
   emptyText?: string;
+  selectable?: boolean;
+  filename?: string;
 }
 
-export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No alerts.' }: TableProps) {
-  const [busy, setBusy] = useState<number | null>(null);
+export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No alerts.', selectable = false, filename }: TableProps) {
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const act = async (id: number, fn: () => Promise<unknown>) => {
-    setBusy(id);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const confirm = useConfirm();
+
+  // Drop selections that are no longer listed.
+  useEffect(() => {
+    if (!alerts) return;
+    setSelected((s) => new Set([...s].filter((id) => alerts.some((a) => a.id === id))));
+  }, [alerts]);
+
+  const act = async (ids: number[], fn: (id: number) => Promise<unknown>) => {
+    setBusy(true);
     setError(null);
-    try {
-      await fn();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
+    const results = await Promise.allSettled(ids.map(fn));
+    const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    if (failed.length) setError(`${failed.length} of ${ids.length} failed: ${(failed[0].reason as Error).message}`);
+    setSelected(new Set());
+    setBusy(false);
   };
 
-  if (!alerts) return <div className="muted small">Loading alerts…</div>;
-  if (!alerts.length) return <div className="muted small">{emptyText}</div>;
+  if (!alerts) {
+    return (
+      <div className="stack">
+        {[0, 1, 2].map((i) => (
+          <Skeleton key={i} height={40} />
+        ))}
+      </div>
+    );
+  }
+  if (!alerts.length) return <EmptyState icon={<IconCheck size={28} />} title="All clear">{emptyText}</EmptyState>;
+
+  const actionable = alerts.filter((a) => a.status !== 'resolved');
+  const sel = alerts.filter((a) => selected.has(a.id));
+  const selAck = sel.filter((a) => a.status === 'active');
+  const selOpen = sel.filter((a) => a.status !== 'resolved');
+  const allChecked = actionable.length > 0 && actionable.every((a) => selected.has(a.id));
+  const toggle = (id: number) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  const exportCsv = () =>
+    downloadCsv(
+      filename ?? 'alerts.csv',
+      [
+        { key: 'raisedAt', label: 'raised' },
+        { key: 'machine', label: 'machine' },
+        { key: 'ruleId', label: 'rule' },
+        { key: 'severity', label: 'severity' },
+        { key: 'source', label: 'source' },
+        { key: 'message', label: 'message' },
+        { key: 'value', label: 'value' },
+        { key: 'threshold', label: 'threshold' },
+        { key: 'status', label: 'status' },
+        { key: 'resolvedAt', label: 'resolved' },
+        { key: 'resolvedReason', label: 'resolved reason' },
+      ],
+      alerts.map((a) => ({ ...a, machine: names[a.machineId] ?? a.machineId })),
+    );
+
   return (
-    <>
-      {error && <div className="error">✕ {error}</div>}
+    <div className="stack">
+      <div className="table-actions">
+        {selectable && sel.length > 0 ? (
+          <>
+            <span className="muted small">{sel.length} selected</span>
+            <Button size="sm" disabled={busy || !selAck.length} onClick={() => act(selAck.map((a) => a.id), (id) => api.ack(id))}>
+              Acknowledge {selAck.length || ''}
+            </Button>
+            <Button
+              size="sm"
+              disabled={busy || !selOpen.length}
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: `Resolve ${selOpen.length} alert${selOpen.length === 1 ? '' : 's'}?`,
+                    body: 'Resolving closes the alert even if the condition is still present. It will be raised again if the condition persists.',
+                    confirmLabel: 'Resolve',
+                  })
+                )
+                  void act(selOpen.map((a) => a.id), (id) => api.resolve(id));
+              }}
+            >
+              Resolve {selOpen.length || ''}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+              Clear
+            </Button>
+          </>
+        ) : (
+          <span className="muted small">
+            {alerts.length} alert{alerts.length === 1 ? '' : 's'}
+          </span>
+        )}
+        <span className="spacer" />
+        <Button size="sm" variant="ghost" icon={<IconDownload size={16} />} onClick={exportCsv}>
+          Export CSV
+        </Button>
+      </div>
+      {error && <div className="banner banner-error">✕ {error}</div>}
       <div className="table-wrap">
-        <table className="alerts-table">
+        <table className="data-table alerts-table">
           <thead>
             <tr>
+              {selectable && (
+                <th className="check">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all open alerts"
+                    checked={allChecked}
+                    disabled={!actionable.length}
+                    onChange={() => setSelected(allChecked ? new Set() : new Set(actionable.map((a) => a.id)))}
+                  />
+                </th>
+              )}
               <th>Raised</th>
               {showMachine && <th>Machine</th>}
-              <th>Rule</th>
+              <th>Alert</th>
               <th>Severity</th>
               <th>Source</th>
               <th className="num">Value / limit</th>
               <th>Status</th>
-              <th aria-label="Actions" />
+              <th>
+                <span className="sr-only">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {alerts.map((a) => (
-              <tr key={a.id} className={`st-${a.status}`}>
-                <td className="nowrap">{timeFmt.format(new Date(a.raisedAt))}</td>
+              <tr key={a.id} className={`st-${a.status} ${selected.has(a.id) ? 'is-selected' : ''}`}>
+                {selectable && (
+                  <td className="check">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${ruleLabel(a.ruleId)} raised ${fmtDateTime.format(new Date(a.raisedAt))}`}
+                      disabled={a.status === 'resolved'}
+                      checked={selected.has(a.id)}
+                      onChange={() => toggle(a.id)}
+                    />
+                  </td>
+                )}
+                <td className="nowrap">{fmtDateTime.format(new Date(a.raisedAt))}</td>
                 {showMachine && (
                   <td>
                     <Link to={`/machines/${a.machineId}`}>{names[a.machineId] ?? `#${a.machineId}`}</Link>
                   </td>
                 )}
-                <td title={a.message}>
-                  <div>{ruleLabel(a.ruleId)}</div>
+                <td>
+                  <div className="cell-title">{ruleLabel(a.ruleId)}</div>
                   <div className="muted small">{a.message}</div>
                 </td>
                 <td>
                   <SeverityBadge severity={a.severity} />
                 </td>
-                <td>{SOURCE[a.source]}</td>
+                <td className="nowrap">{SOURCE[a.source]}</td>
                 <td className="num nowrap">
                   {a.value == null ? '—' : a.value.toFixed(1)} / {a.threshold == null ? '—' : a.threshold}
                 </td>
-                <td className="nowrap">
-                  {a.status === 'resolved'
-                    ? `Resolved${a.resolvedReason ? ` (${a.resolvedReason})` : ''}`
-                    : a.status === 'acknowledged'
-                      ? `Acknowledged${a.acknowledgedBy ? ` by ${a.acknowledgedBy}` : ''}`
-                      : 'Active'}
-                </td>
+                <td className="nowrap">{statusText(a)}</td>
                 <td>
-                  <div className="actions">
-                  {a.status === 'active' && (
-                    <button disabled={busy === a.id} onClick={() => act(a.id, () => api.ack(a.id))}>
-                      Acknowledge
-                    </button>
-                  )}
-                  {a.status !== 'resolved' && (
-                    <button disabled={busy === a.id} onClick={() => act(a.id, () => api.resolve(a.id))}>
-                      Resolve
-                    </button>
-                  )}
+                  <div className="row-actions">
+                    {a.status === 'active' && (
+                      <Button size="sm" disabled={busy} onClick={() => act([a.id], (id) => api.ack(id))}>
+                        Acknowledge
+                      </Button>
+                    )}
+                    {a.status !== 'resolved' && (
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => act([a.id], (id) => api.resolve(id))}>
+                        Resolve
+                      </Button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -110,66 +222,111 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
           </tbody>
         </table>
       </div>
-    </>
+    </div>
   );
 }
 
 // ---- toasts ------------------------------------------------------------------------
 
-interface Toast {
-  id: number;
-  alert: Alert;
-}
+const MAX_VISIBLE = 3;
 
-const ToastCtx = createContext<{ dismiss: (id: number) => void }>({ dismiss: () => undefined });
-
-/** Shows a toast for every raised alert: critical ones stay until dismissed, warnings hide after 8 s. */
+/**
+ * A toast for every raised alert. Critical ones stay until dismissed; warnings hide
+ * after 8 s (paused while hovered). Beyond three, the rest collapse into one "+N more".
+ */
 export function ToastHost({ names, children }: { names: Record<number, string>; children?: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [toasts, setToasts] = useState<Alert[]>([]);
   const timers = useRef(new Map<number, number>());
+  const hovering = useRef(false);
 
   const dismiss = useCallback((id: number) => {
     setToasts((t) => t.filter((x) => x.id !== id));
-    const tm = timers.current.get(id);
-    if (tm) window.clearTimeout(tm);
+    window.clearTimeout(timers.current.get(id));
     timers.current.delete(id);
   }, []);
+
+  const arm = useCallback(
+    (a: Alert, ms = 8000) => {
+      if (a.severity === 'critical') return;
+      window.clearTimeout(timers.current.get(a.id));
+      timers.current.set(
+        a.id,
+        window.setTimeout(() => {
+          if (!hovering.current) dismiss(a.id);
+          else arm(a, 2000);
+        }, ms),
+      );
+    },
+    [dismiss],
+  );
 
   useEffect(
     () =>
       subscribe((msg) => {
-        if (msg.type !== 'alert' || msg.event !== 'raised') return;
-        const id = msg.alert.id;
-        setToasts((t) => [...t.filter((x) => x.id !== id), { id, alert: msg.alert }].slice(-5));
-        if (msg.alert.severity !== 'critical') timers.current.set(id, window.setTimeout(() => dismiss(id), 8000));
+        if (msg.type !== 'alert') return;
+        if (msg.event === 'resolved' || msg.event === 'acknowledged') {
+          dismiss(msg.alert.id);
+          return;
+        }
+        setToasts((t) => [msg.alert, ...t.filter((x) => x.id !== msg.alert.id)].slice(0, 20));
+        arm(msg.alert);
       }),
-    [dismiss],
+    [arm, dismiss],
   );
 
+  const visible = toasts.slice(0, MAX_VISIBLE);
+  const hidden = toasts.length - visible.length;
+
   return (
-    <ToastCtx.Provider value={{ dismiss }}>
+    <>
       {children}
-      <div className="toasts" aria-live="polite">
-        {toasts.map(({ id, alert }) => (
-          <div key={id} className={`toast sev-${alert.severity}`} role={alert.severity === 'critical' ? 'alert' : 'status'}>
+      <div
+        className="toasts"
+        aria-live="polite"
+        onMouseEnter={() => (hovering.current = true)}
+        onMouseLeave={() => (hovering.current = false)}
+      >
+        {visible.map((alert) => (
+          <div key={alert.id} className={`toast sev-${alert.severity}`} role={alert.severity === 'critical' ? 'alert' : 'status'}>
             <div className="toast-body">
               <div className="toast-title">
                 {SEVERITY[alert.severity].icon} {names[alert.machineId] ?? `Machine ${alert.machineId}`} · {ruleLabel(alert.ruleId)}
-                <span className="muted small"> {alert.source === 'ai' ? 'AI' : alert.source === 'threshold' ? 'Plant limit' : 'System'}</span>
               </div>
-              <div className="small">{alert.message}</div>
-              <Link className="small" to={`/machines/${alert.machineId}`} onClick={() => dismiss(id)}>
-                Open machine
-              </Link>
+              <div className="toast-text">{alert.message}</div>
+              <div className="toast-actions">
+                <Link className="btn btn-secondary btn-sm" to={`/machines/${alert.machineId}`} onClick={() => dismiss(alert.id)}>
+                  View machine
+                </Link>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    void api.ack(alert.id).catch(() => undefined);
+                    dismiss(alert.id);
+                  }}
+                >
+                  Acknowledge
+                </button>
+              </div>
             </div>
-            <button className="toast-x" aria-label="Dismiss" onClick={() => dismiss(id)}>
-              ✕
+            <button className="toast-x" aria-label="Dismiss" onClick={() => dismiss(alert.id)}>
+              <IconX size={16} />
             </button>
           </div>
         ))}
+        {hidden > 0 && (
+          <div className="toast toast-more">
+            <span>
+              +{hidden} more alert{hidden === 1 ? '' : 's'}
+            </span>
+            <Link className="btn btn-secondary btn-sm" to="/alerts" onClick={() => setToasts([])}>
+              View all
+            </Link>
+            <button className="btn btn-ghost btn-sm" onClick={() => setToasts([])}>
+              Dismiss all
+            </button>
+          </div>
+        )}
       </div>
-    </ToastCtx.Provider>
+    </>
   );
 }
-
-export const useToasts = () => useContext(ToastCtx);

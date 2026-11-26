@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { onOpenChange, subscribe } from '../live';
-import type { Alert, AlertStatus, FleetMachine, HealthResult, LimitsConfig } from '../types';
+import type { Alert, AlertStatus, FleetMachine, HealthResult, LimitsConfig, TimelineEvent } from '../types';
 import { mergeByTs } from './useWebSocket';
 
 // ---- limits (one fetch per page load) ---------------------------------------------
@@ -34,7 +34,7 @@ export interface SparkPoint {
 const SPARK_WINDOW_MS = 10 * 60 * 1000;
 
 /** /api/fleet plus live updates; each machine also gets a 10-minute health sparkline. */
-export function useFleet() {
+function useFleetSource() {
   const [machines, setMachines] = useState<FleetMachine[] | null>(null);
   const [sparks, setSparks] = useState<Record<number, SparkPoint[]>>({});
   const [error, setError] = useState<string | null>(null);
@@ -91,7 +91,54 @@ export function useFleet() {
     };
   }, [load]);
 
-  return { machines, sparks, error };
+  return { machines, sparks, error, reload: load };
+}
+
+type FleetState = ReturnType<typeof useFleetSource>;
+const FleetCtx = createContext<FleetState | null>(null);
+
+/** One fleet subscription for the whole app (sidebar, machine switcher, fleet page). */
+export function FleetProvider({ children }: { children: ReactNode }) {
+  return createElement(FleetCtx.Provider, { value: useFleetSource() }, children);
+}
+
+export function useFleet(): FleetState {
+  const v = useContext(FleetCtx);
+  if (!v) throw new Error('useFleet needs <FleetProvider>');
+  return v;
+}
+
+/** Machine id -> name, from the shared fleet. */
+export function useMachineNames(): Record<number, string> {
+  const { machines } = useFleet();
+  return Object.fromEntries((machines ?? []).map((m) => [m.id, m.name]));
+}
+
+/** Machine timeline (alerts, resets, mode changes), refreshed on related live events. */
+export function useEvents(machineId: number, limit = 100) {
+  const [events, setEvents] = useState<TimelineEvent[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let t: number | undefined;
+    const load = () =>
+      api
+        .events(machineId, limit)
+        .then((e) => alive && setEvents(e))
+        .catch(() => undefined);
+    load();
+    const unsub = subscribe((msg) => {
+      if ((msg.type === 'alert' || msg.type === 'status') && msg.machineId === machineId) {
+        window.clearTimeout(t);
+        t = window.setTimeout(load, 600); // writes land asynchronously; debounce bursts
+      }
+    });
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+      unsub();
+    };
+  }, [machineId, limit]);
+  return events;
 }
 
 // ---- machine health ------------------------------------------------------------------
@@ -182,16 +229,16 @@ export function useMachineHealth(machineId: number, range: Range) {
 const OPEN: AlertStatus[] = ['active', 'acknowledged'];
 
 /** Alerts filtered by status/machine, kept current from WS alert events. */
-export function useAlerts(statuses: AlertStatus[] = OPEN, machineId?: number, limit = 200) {
+export function useAlerts(statuses: AlertStatus[] = OPEN, machineId?: number, limit = 200, sinceMs?: number) {
   const [alerts, setAlerts] = useState<Alert[] | null>(null);
   const key = statuses.join(',');
 
   const reload = useCallback(() => {
     api
-      .alerts(key.split(',') as AlertStatus[], machineId, limit)
+      .alerts(key.split(',') as AlertStatus[], machineId, limit, sinceMs ? new Date(Date.now() - sinceMs) : null)
       .then(setAlerts)
       .catch(() => undefined);
-  }, [key, machineId, limit]);
+  }, [key, machineId, limit, sinceMs]);
 
   useEffect(() => {
     const unsubOpen = onOpenChange((open) => open && reload());
@@ -234,16 +281,4 @@ export function useMachineAlerts(machineId: number, fromMs: number) {
     };
   }, [machineId, fromMs]);
   return alerts;
-}
-
-/** Machine id -> name, for alert tables and toasts. */
-export function useMachineNames(): Record<number, string> {
-  const [names, setNames] = useState<Record<number, string>>({});
-  useEffect(() => {
-    api
-      .fleet()
-      .then((m) => setNames(Object.fromEntries(m.map((x) => [x.id, x.name]))))
-      .catch(() => undefined);
-  }, []);
-  return names;
 }

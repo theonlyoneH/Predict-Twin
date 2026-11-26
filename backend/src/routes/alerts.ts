@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { AlertAlreadyResolved, AlertNotFound, type AlertService } from '../alerts/service';
 import type { Machine } from '../models';
 import type { AlertStatus } from '../types';
-import { HttpError, parseRange, wrap } from './util';
+import { HttpError, parseDate, parseRange, wrap } from './util';
 
 const STATUSES: AlertStatus[] = ['active', 'acknowledged', 'resolved'];
 
@@ -39,7 +39,9 @@ export function alertsRouter(service: AlertService): Router {
       const machineId = req.query.machineId ? Number(req.query.machineId) : undefined;
       if (machineId !== undefined && (!Number.isInteger(machineId) || machineId <= 0)) throw new HttpError(400, 'invalid machineId');
       const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
-      res.json(await service.list({ statuses: statuses as AlertStatus[], machineId, limit }));
+      if (req.query.from && !parseDate(req.query.from)) throw new HttpError(400, '`from` is not a valid ISO timestamp');
+      const from = parseDate(req.query.from);
+      res.json(await service.list({ statuses: statuses as AlertStatus[], machineId, limit, from }));
     }),
   );
 

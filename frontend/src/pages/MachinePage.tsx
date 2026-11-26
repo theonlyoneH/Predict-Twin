@@ -1,15 +1,13 @@
-import { useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { AlertsTable } from '../components/Alerts';
-import { ControlPanel } from '../components/ControlPanel';
-import { RadialGauge } from '../components/Gauges';
-import { HealthChart } from '../components/HealthChart';
-import { MachineTwin } from '../components/MachineTwin';
-import { SensorChart } from '../components/SensorChart';
-import { StatCard } from '../components/StatCard';
-import { RANGES, useAlerts, useLimits, useMachineAlerts, useMachineHealth, type Range } from '../hooks/useData';
+import { Link, Navigate, NavLink, useParams } from 'react-router-dom';
+import { MachineSwitcher, PageHeader } from '../components/Shell';
+import { EmptyState } from '../components/ui';
+import { useAlerts, useFleet } from '../hooks/useData';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { SENSORS } from '../types';
+import { AlertsTab } from './machine/AlertsTab';
+import { EventsTab } from './machine/EventsTab';
+import { OverviewTab } from './machine/OverviewTab';
+import { SensorsTab } from './machine/SensorsTab';
+import { SettingsTab } from './machine/SettingsTab';
 
 // Categorical slots 1-4, fixed per sensor so a sensor keeps its colour everywhere.
 export const SENSOR_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)'];
@@ -28,133 +26,80 @@ export function formatDuration(s: number): string {
   return `${Math.round(s / 86400)} days`;
 }
 
+const TABS = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'sensors', label: 'Sensors' },
+  { key: 'alerts', label: 'Alerts' },
+  { key: 'events', label: 'Events' },
+  { key: 'settings', label: 'Settings' },
+] as const;
+type Tab = (typeof TABS)[number]['key'];
+
 export function MachinePage() {
-  const machineId = Number(useParams().id);
-  const [range, setRange] = useState<Range>('live');
-  const [showRaw, setShowRaw] = useState(true);
-  const { readings, status, socketOpen } = useWebSocket(machineId);
-  const { points, latest: health } = useMachineHealth(machineId, range);
-  const limits = useLimits();
-  const rangeMs = RANGES[range].ms;
-  const alertsInRange = useMachineAlerts(machineId, rangeMs);
-  const { alerts: openAlerts } = useAlerts(['active', 'acknowledged'], machineId);
-  const names = useMemo(() => ({ [machineId]: status?.name ?? `Machine ${machineId}` }), [machineId, status?.name]);
+  const params = useParams();
+  const machineId = Number(params.id);
+  const tab = (params.tab ?? 'overview') as Tab;
+  const { machines } = useFleet();
+  const live = useWebSocket(machineId);
+  const { alerts: open } = useAlerts(['active', 'acknowledged'], machineId);
+  const { status, socketOpen } = live;
 
-  const latest = readings.at(-1);
-  const live = socketOpen && !!status?.connected && status.available;
-  const mode = status?.mode ? MODE_BADGE[status.mode] : undefined;
-  const scorerDown = status?.scorer === 'down';
-  const now = latest ? Date.parse(latest.ts) : Date.now();
-  const sensorLimits = limits?.sensors;
-
-  if (!Number.isInteger(machineId) || machineId <= 0) {
+  const known = machines?.find((m) => m.id === machineId);
+  if (!Number.isInteger(machineId) || machineId <= 0 || (machines && !known)) {
     return (
-      <div className="card">
-        Unknown machine. <Link to="/">Back to the fleet</Link>
-      </div>
+      <EmptyState title="Machine not found" action={<Link to="/" className="btn btn-primary btn-md">Back to the fleet</Link>}>
+        There is no machine with id {params.id}.
+      </EmptyState>
     );
   }
+  if (!TABS.some((t) => t.key === tab)) return <Navigate to={`/machines/${machineId}`} replace />;
 
-  const ttf = health?.ttfRealS;
+  const name = status?.name ?? known?.name ?? `Machine ${machineId}`;
+  const isLive = socketOpen && !!status?.connected && status.available;
+  const mode = status?.mode ? MODE_BADGE[status.mode] : undefined;
+  const tabLabel = TABS.find((t) => t.key === tab)!.label;
+  const openCount = open?.length ?? 0;
+  const anyCritical = open?.some((a) => a.severity === 'critical') ?? false;
+
   return (
     <>
-      <header className="header">
-        <div>
-          <div className="crumbs small">
-            <Link to="/">Fleet</Link> /
-          </div>
-          <h1>{status?.name ?? `Machine ${machineId}`}</h1>
-        </div>
-        <div className="badges">
-          <span className={`badge ${live ? 'good' : 'critical'}`}>
-            {live
-              ? '● Live'
-              : '✕ ' + (!socketOpen ? 'Backend offline' : status && !status.available ? 'Machine unavailable' : 'OPC UA server offline')}
-          </span>
-          {mode && (
-            <span className={`badge ${mode.cls}`}>
-              {mode.icon} {mode.label}
+      <PageHeader
+        back="/"
+        crumbs={[{ label: 'Fleet', to: '/' }, { label: name, to: tab === 'overview' ? undefined : `/machines/${machineId}` }, ...(tab === 'overview' ? [] : [{ label: tabLabel }])]}
+        title={name}
+        subtitle={known?.location ?? undefined}
+        titleSlot={
+          <div className="badges">
+            <span className={`badge ${isLive ? 'good' : 'critical'}`}>
+              {isLive ? '● Live' : '✕ ' + (!socketOpen ? 'Backend offline' : status && !status.available ? 'Unavailable' : 'OPC UA offline')}
             </span>
-          )}
-          {scorerDown && <span className="badge critical">✕ Scoring unavailable</span>}
-        </div>
-      </header>
-
-      <section className="kpis">
-        <div className="card kpi-card kpi-gauge">
-          <RadialGauge value={scorerDown ? null : health?.healthPct} size={120} />
-        </div>
-        <div className="card kpi-card">
-          <div className="kpi-label">Failure risk</div>
-          <div className="kpi-value">
-            {health?.failureRisk == null || scorerDown ? '—' : Math.round(health.failureRisk)}
-            <span className="kpi-unit">%</span>
+            {mode && (
+              <span className={`badge ${mode.cls}`}>
+                {mode.icon} {mode.label}
+              </span>
+            )}
+            {status?.scorer === 'down' && <span className="badge critical">✕ Scoring unavailable</span>}
           </div>
-          <div className="muted small">EWMA of health loss + rate of decline</div>
-        </div>
-        <div className="card kpi-card">
-          <div className="kpi-label">AI early warning</div>
-          <div className={`kpi-flag ${health?.earlyWarning ? 'on' : ''}`}>
-            {health?.earlyWarning == null ? '—' : health.earlyWarning ? '▲ Active' : '✓ None'}
-          </div>
-          <div className="muted small">
-            Anomaly-model health {health?.ifHealth == null ? '—' : `${Math.round(health.ifHealth)} %`} (warns below 80 %)
-          </div>
-        </div>
-        <div className="card kpi-card">
-          <div className="kpi-label">Projected time to failure</div>
-          <div className="kpi-value kpi-ttf">{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
-          <div className="muted small">{ttf == null ? 'Shown while health is falling' : 'at real speed · estimate'}</div>
-        </div>
-      </section>
+        }
+        actions={<MachineSwitcher currentId={machineId} tab={tab} />}
+      />
 
-      <section className="machine-main">
-        <MachineTwin health={health} reading={latest} scorerDown={scorerDown} />
-        <div className="stack">
-          <div className="range-row" role="group" aria-label="Time range">
-            {(Object.keys(RANGES) as Range[]).map((r) => (
-              <button key={r} className={r === range ? 'seg is-on' : 'seg'} aria-pressed={r === range} onClick={() => setRange(r)}>
-                {RANGES[r].label}
-              </button>
-            ))}
-          </div>
-          <HealthChart points={points} alerts={alertsInRange} fromMs={now - rangeMs} toMs={now} showSeconds={range === 'live' || range === '30m'} />
-        </div>
-      </section>
+      <nav className="tabs" aria-label="Machine sections">
+        {TABS.map((t) => (
+          <NavLink key={t.key} to={`/machines/${machineId}${t.key === 'overview' ? '' : `/${t.key}`}`} end className={({ isActive }) => `tab ${isActive || (t.key === tab) ? 'is-active' : ''}`}>
+            {t.label}
+            {t.key === 'alerts' && openCount > 0 && <span className={`count ${anyCritical ? 'count-critical' : 'count-warning'}`}>{openCount}</span>}
+          </NavLink>
+        ))}
+      </nav>
 
-      <section className="card">
-        <div className="chart-title">Open alerts</div>
-        <AlertsTable alerts={openAlerts} names={names} showMachine={false} emptyText="No open alerts on this machine." />
-      </section>
-
-      <section className="card raw">
-        <button className="collapse" aria-expanded={showRaw} onClick={() => setShowRaw((v) => !v)}>
-          {showRaw ? '▾' : '▸'} Raw sensors &amp; simulator control
-        </button>
-        {showRaw && (
-          <div className="raw-body">
-            <div className="stats">
-              {SENSORS.map((s, i) => (
-                <StatCard key={s.key} meta={s} limit={sensorLimits?.[s.key]} value={latest?.[s.key]} color={SENSOR_COLORS[i]} />
-              ))}
-            </div>
-            <div className="main">
-              <div className="charts">
-                {SENSORS.map((s, i) => (
-                  <SensorChart key={s.key} meta={s} limit={sensorLimits?.[s.key]} data={readings} color={SENSOR_COLORS[i]} />
-                ))}
-              </div>
-              <ControlPanel machineId={machineId} status={status} />
-            </div>
-          </div>
-        )}
-      </section>
-
-      <footer className="muted small">
-        {latest ? `Last reading ${new Date(latest.ts).toLocaleTimeString()}` : 'Waiting for data…'}
-        {latest && latest.quality > 0 && ' · quality: ' + (latest.quality === 1 ? 'uncertain' : 'bad')}
-        {health?.modelVersion && ` · model ${health.modelVersion}`}
-      </footer>
+      <div className="tab-panel">
+        {tab === 'overview' && <OverviewTab machineId={machineId} live={live} />}
+        {tab === 'sensors' && <SensorsTab machineId={machineId} name={name} live={live} />}
+        {tab === 'alerts' && <AlertsTab machineId={machineId} name={name} />}
+        {tab === 'events' && <EventsTab machineId={machineId} />}
+        {tab === 'settings' && <SettingsTab machineId={machineId} name={name} location={known?.location ?? null} live={live} />}
+      </div>
     </>
   );
 }

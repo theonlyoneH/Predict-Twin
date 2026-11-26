@@ -1,4 +1,4 @@
-import type { Alert, AlertStatus, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading } from './types';
+import type { Alert, AlertStatus, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, TimelineEvent } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -35,8 +35,9 @@ export const api = {
   healthLatest: (machineId: number) => request<HealthResult>(`/machines/${machineId}/health/latest`),
   machineAlerts: (machineId: number, from: Date) =>
     request<Alert[]>(`/machines/${machineId}/alerts${qs({ from: from.toISOString() })}`),
-  alerts: (statuses: AlertStatus[], machineId?: number, limit = 200) =>
-    request<Alert[]>(`/alerts${qs({ status: statuses.join(','), machineId, limit })}`),
+  alerts: (statuses: AlertStatus[], machineId?: number, limit = 200, from?: Date | null) =>
+    request<Alert[]>(`/alerts${qs({ status: statuses.join(','), machineId, limit, from: from?.toISOString() })}`),
+  events: (machineId: number, limit = 100) => request<TimelineEvent[]>(`/machines/${machineId}/events${qs({ limit })}`),
   ack: (id: number, by = 'operator') => request<Alert>(`/alerts/${id}/ack`, { method: 'POST', body: JSON.stringify({ by }) }),
   resolve: (id: number) => request<Alert>(`/alerts/${id}/resolve`, { method: 'POST' }),
   setMode: (machineId: number, mode: string) =>
