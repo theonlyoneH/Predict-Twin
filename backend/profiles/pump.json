@@ -1,0 +1,16 @@
+{
+  "id": "pump",
+  "name": "Pump (motor + bearing + pump)",
+  "description": "Rotating machine with temperature, vibration, current and speed. Matches the Predict-Twin simulator; works with any OPC UA server that publishes these four values.",
+  "connectionKind": "opcua",
+  "twin": "pump",
+  "simulatable": true,
+  "addressHelp": "OPC UA NodeIds. {prefix} is replaced by the machine's node prefix, e.g. M4.",
+  "model": { "features": ["temperature", "vibration", "current", "rpm"], "pretrained": "model_v2.joblib" },
+  "sensors": [
+    { "key": "temperature", "label": "Temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.Temperature" }, "limitOp": ">", "limitValue": 75, "limitClear": 73, "twinPart": "motor" },
+    { "key": "vibration", "label": "Vibration", "unit": "mm/s", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.Vibration" }, "limitOp": ">", "limitValue": 7.1, "limitClear": 6.8, "twinPart": "bearing" },
+    { "key": "current", "label": "Current", "unit": "A", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.Current" }, "limitOp": ">", "limitValue": 15, "limitClear": 14.7, "twinPart": "motor" },
+    { "key": "rpm", "label": "Speed", "unit": "rpm", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.RPM" }, "limitOp": "<", "limitValue": 1445, "limitClear": 1448, "twinPart": "shaft" }
+  ]
+}

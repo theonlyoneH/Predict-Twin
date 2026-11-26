@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { AlertEngine, closedState, MAX_GAP_MS, stepRule, type EngineEvent } from '../src/alerts/engine';
-import { LIMITS, RULES, RULES_BY_ID } from '../src/alerts/rules';
+import { LIMITS, PUMP_THRESHOLD_RULES, RULES as BASE, RULES_BY_ID, thresholdRule } from '../src/alerts/rules';
+
+const RULES = [...BASE, ...PUMP_THRESHOLD_RULES];
 import type { HealthResult, LiveReading } from '../src/types';
 
 const T0 = Date.parse('2026-12-01T10:00:00Z');
 const sec = (s: number) => T0 + s * 1000;
 
 function reading(s: number, temperature: number): LiveReading {
-  return { machineId: 1, ts: new Date(sec(s)).toISOString(), temperature, vibration: 1.8, current: 12, rpm: 1480, quality: 0, simMode: null, simWear: null };
+  const values = { temperature, vibration: 1.8, current: 12, rpm: 1480 };
+  return { machineId: 1, ts: new Date(sec(s)).toISOString(), values, ...values, quality: 0, simMode: null, simWear: null };
 }
 
 function health(s: number, healthPct: number, earlyWarning = false, failureRisk = 0): HealthResult {
@@ -154,5 +157,28 @@ describe('AlertEngine', () => {
     expect(new Set(RULES.map((r) => r.id)).size).toBe(RULES.length);
     expect(tempRule.threshold).toBe(LIMITS.sensors.temperature.value);
     expect(RULES_BY_ID.get('TH_RPM')!.raise(reading(0, 55) as never)).toBe(false);
+  });
+});
+
+describe('per-sensor threshold rules', () => {
+  const flag = thresholdRule({
+    key: 'undervoltage', label: 'Under-voltage', unit: '', digits: 0, kind: 'flag', address: { nodeId: 'x' },
+    modelFeature: false, limitOp: '>', limitValue: 0.5, limitClear: 0.5, twinPart: null, sort: 0,
+  })!;
+  const r = (s: number, v: number) => ({ machineId: 1, ts: new Date(sec(s)).toISOString(), values: { undervoltage: v }, quality: 0, simMode: null, simWear: null });
+
+  it('a flag raises after 2 s set and clears after 10 s unset', () => {
+    const engine = new AlertEngine([flag as never]);
+    const ev: string[] = [];
+    for (let s = 0; s < 3; s++) ev.push(...engine.evaluate(1, 'reading', r(s, 1), sec(s)).map((e) => e.type));
+    for (let s = 3; s < 15; s++) ev.push(...engine.evaluate(1, 'reading', r(s, 0), sec(s)).map((e) => e.type));
+    expect(ev).toEqual(['raise', 'resolve']);
+    expect(flag.id).toBe('TH_UNDERVOLTAGE');
+    expect(flag.severity).toBe('critical');
+  });
+
+  it('sensors without a limit get no rule; pump keys keep their Phase 2 ids', () => {
+    expect(thresholdRule({ key: 'x', label: 'x', unit: '', digits: 0, kind: 'analog', address: { nodeId: 'x' }, modelFeature: true, limitOp: null, limitValue: null, limitClear: null, twinPart: null, sort: 0 })).toBeNull();
+    expect(PUMP_THRESHOLD_RULES.map((x) => x.id)).toEqual(['TH_TEMP', 'TH_VIB', 'TH_CURRENT', 'TH_RPM']);
   });
 });

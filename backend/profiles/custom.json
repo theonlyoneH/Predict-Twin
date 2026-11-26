@@ -1,0 +1,10 @@
+{
+  "id": "custom",
+  "name": "Custom machine",
+  "description": "Start from an empty sensor list. Pick a connection (OPC UA, Modbus TCP or ifm IoT Core), then add each sensor and where to read it. The model learns this machine's normal behaviour from its own data.",
+  "connectionKind": null,
+  "twin": "generic",
+  "simulatable": false,
+  "model": { "features": [], "baselineMinutes": 30 },
+  "sensors": []
+}

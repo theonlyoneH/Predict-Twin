@@ -15,7 +15,8 @@ export type EventKind =
   | 'connection_restored'
   | 'alert_raised'
   | 'alert_acknowledged'
-  | 'alert_resolved';
+  | 'alert_resolved'
+  | 'model_trained';
 
 export interface TimelineEvent {
   ts: string;
@@ -92,8 +93,10 @@ export class EventLog {
             : e.kind === 'speed'
               ? `Wear speed set to ${Number(e.detail?.to).toLocaleString()}×`
               : e.kind === 'connection_lost'
-                ? 'Connection to the OPC UA server lost'
-                : 'Connection restored',
+                ? 'Connection to the device lost'
+                : e.kind === 'model_trained'
+                  ? `Model trained on ${Number(e.detail?.rows).toLocaleString()} healthy readings`
+                  : 'Connection restored',
     }));
     for (const a of alerts) {
       const id = Number(a.id);

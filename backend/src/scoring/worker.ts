@@ -20,6 +20,9 @@ export interface ScoreMachine {
   name: string;
   available: boolean;
   speedFactor: number | null;
+  /** Sensor keys the model uses for this machine. */
+  features: string[];
+  profile?: string;
 }
 
 /** One result row of the scorer's /score v2 contract. */
@@ -37,7 +40,9 @@ export interface ScorerResult {
 }
 
 export interface ScorerResponse {
-  model_version: string;
+  /** 'ready' (scored) or 'untrained' (no model for this machine yet: nothing to store). */
+  status?: 'ready' | 'untrained';
+  model_version: string | null;
   results: ScorerResult[];
   latest?: { ttf_wall_s: number | null; ttf_real_s: number | null };
 }
@@ -55,6 +60,10 @@ export interface WorkerOptions {
   /** Every stored row in time order (the alert engine evaluates AI rules on each one). */
   onStored?: (rows: HealthResult[]) => void;
   onScorerState: (state: ScorerState) => void;
+  /** Model status per machine, from each answer. */
+  onModel?: (machineId: number, status: 'ready' | 'untrained', version: string | null) => void;
+  /** Model features per machine (rows missing any of them are not buffered). */
+  featuresFor?: (machineId: number) => string[];
   fetchImpl?: typeof fetch;
   now?: () => number;
   log?: (msg: string) => void;
@@ -63,7 +72,7 @@ export interface WorkerOptions {
 const BACKOFF_MIN_MS = 5_000;
 const BACKOFF_MAX_MS = 30_000;
 
-export function toHealthResult(machineId: number, r: ScorerResult, modelVersion: string, ttfRealS: number | null): HealthResult {
+export function toHealthResult(machineId: number, r: ScorerResult, modelVersion: string | null, ttfRealS: number | null): HealthResult {
   return {
     machineId,
     ts: new Date(r.ts).toISOString(),
@@ -141,7 +150,10 @@ export class ScoringWorker {
 
   /** Feed one merged reading. Rows with bad quality or missing values are skipped. */
   push(r: LiveReading): void {
-    if (r.quality > 1 || r.temperature == null || r.vibration == null || r.current == null || r.rpm == null) return;
+    if (r.quality > 1) return;
+    const feats = this.opts.featuresFor?.(r.machineId) ?? ['temperature', 'vibration', 'current', 'rpm'];
+    const vals = (r.values ?? r) as Record<string, unknown>;
+    if (!feats.length || feats.some((f) => typeof vals[f] !== 'number')) return;
     let buf = this.buffers.get(r.machineId);
     if (!buf) {
       buf = new RingBuffer<LiveReading>(this.capacity);
@@ -173,7 +185,7 @@ export class ScoringWorker {
     try {
       const jobs = this.opts
         .getMachines()
-        .filter((m) => m.available && this.bufferSize(m.id) >= this.opts.minRows)
+        .filter((m) => m.available && m.features.length > 0 && this.bufferSize(m.id) >= this.opts.minRows)
         .map((m) => this.scoreMachine(m));
       if (!jobs.length) return;
       const settled = await Promise.allSettled(jobs);
@@ -213,8 +225,13 @@ export class ScoringWorker {
     const body = {
       machine: m.name,
       machine_id: m.id,
+      profile: m.profile,
+      features: m.features,
       speed_factor: m.speedFactor ?? undefined,
-      readings: window.map((r) => ({ ts: r.ts, temperature: r.temperature, vibration: r.vibration, current: r.current, rpm: r.rpm })),
+      readings: window.map((r) => {
+        const vals = (r.values ?? r) as Record<string, unknown>;
+        return { ts: r.ts, ...Object.fromEntries(m.features.map((f) => [f, vals[f]])) };
+      }),
     };
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), this.opts.timeoutMs);
@@ -238,6 +255,11 @@ export class ScoringWorker {
     }
     const out = (await res.json()) as ScorerResponse;
     if ((this.epoch.get(m.id) ?? 0) !== epoch) return; // machine was reset meanwhile
+    if (out.status === 'untrained') {
+      this.opts.onModel?.(m.id, 'untrained', null);
+      return;
+    }
+    this.opts.onModel?.(m.id, 'ready', out.model_version);
 
     const fresh = newResults(out.results, this.lastScoredTs.get(m.id));
     if (!fresh.length) return;

@@ -72,9 +72,9 @@ export class AlertEngine {
   }
 
   /** Feed one sample to every rule that takes this input. */
-  evaluate(machineId: number, input: Rule['input'], sample: unknown, tsMs: number): EngineEvent[] {
+  evaluate(machineId: number, input: Rule['input'], sample: unknown, tsMs: number, rules: Rule[] = this.rules): EngineEvent[] {
     const events: EngineEvent[] = [];
-    for (const rule of this.rules) {
+    for (const rule of rules) {
       if (rule.input !== input) continue;
       const k = this.key(machineId, rule.id);
       const r = stepRule(rule as Rule<never> as never, this.states.get(k) ?? closedState(), sample as never, tsMs, machineId);

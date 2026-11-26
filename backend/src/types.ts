@@ -1,11 +1,13 @@
-/** One merged row: all four sensors of one machine for one second. Same shape over REST and WebSocket. */
+/**
+ * One merged row: every sensor of one machine for one second. Same shape over REST and WebSocket.
+ * `values` holds all sensors by key; the values are also spread at the top level so Phase 2
+ * clients reading `reading.temperature` keep working.
+ */
 export interface LiveReading {
   machineId: number;
   ts: string; // ISO-8601
-  temperature: number | null;
-  vibration: number | null;
-  current: number | null;
-  rpm: number | null;
+  values: Record<string, number | null>;
+  [key: string]: unknown;
   /** 0 good, 1 uncertain (incl. forward-filled), 2 bad */
   quality: number;
   simMode: string | null;
@@ -22,16 +24,25 @@ export type ScorerState = 'up' | 'down' | 'unknown';
 export interface MachineStatus {
   machineId: number;
   name: string;
-  /** false when the machine's nodes are missing on the OPC UA server. */
+  /** false when the machine's nodes / registers / ports cannot be read. */
   available: boolean;
   connected: boolean;
   endpoint: string;
+  connectionKind: 'opcua' | 'modbus' | 'iotcore' | null;
+  connectionName: string | null;
+  profile: string;
+  simulated: boolean;
   mode: string | null;
   speedFactor: number | null;
   /** Simulation ground truth (Mx.Sim.Wear). */
   wear: number | null;
   lastReadingAt: string | null;
   scorer: ScorerState;
+  /** 'ready' | 'untrained' | 'unknown' (from the scorer's last answer for this machine). */
+  modelStatus: string;
+  modelVersion: string | null;
+  /** Current values of a simulated machine's knobs (e.g. simulated Pi: fanOk, targetLoad, underVoltage). */
+  knobs: Record<string, unknown>;
 }
 
 /** One row of live model output, as stored in health_scores and pushed over WS. */

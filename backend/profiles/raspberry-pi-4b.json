@@ -1,0 +1,29 @@
+{
+  "id": "raspberry-pi-4b",
+  "name": "Raspberry Pi 4B",
+  "description": "A real Pi publishing its own health with the Predict-Twin Pi agent (pi-agent/). The model learns how hot the Pi should run for its load; too hot for the load means a cooling fault (fan, dust, airflow). Throttling and under-voltage are reported by the Pi itself and raise rule alerts.",
+  "connectionKind": "opcua",
+  "twin": "pi",
+  "simulatable": false,
+  "defaultEndpoint": "opc.tcp://raspberrypi.local:4840/UA/PredictTwin",
+  "defaultPrefix": "PI1",
+  "addressHelp": "OPC UA NodeIds published by pi-agent. {prefix} is the agent's machine name (default PI1).",
+  "model": {
+    "features": ["cpu_temp", "load_1m", "cpu_load", "cpu_freq"],
+    "residual": { "target": "cpu_temp", "inputs": ["load_1m", "cpu_load", "cpu_freq"], "name": "temp_excess" },
+    "baselineMinutes": 30,
+    "baselineHelp": "Run pi-agent/baseline.sh on the Pi (stress-ng at 0/25/50/75/100 % load) while the backend collects, then click Train."
+  },
+  "sensors": [
+    { "key": "cpu_temp", "label": "CPU temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.CpuTemp" }, "limitOp": ">", "limitValue": 80, "limitClear": 75, "twinPart": "soc" },
+    { "key": "cpu_load", "label": "CPU load", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.CpuLoad" }, "twinPart": "soc" },
+    { "key": "load_1m", "label": "Load average (1 min)", "unit": "", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.LoadAvg1" }, "twinPart": "soc" },
+    { "key": "cpu_freq", "label": "CPU clock", "unit": "MHz", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.CpuFreq" }, "twinPart": "soc" },
+    { "key": "core_volts", "label": "Core voltage", "unit": "V", "digits": 3, "address": { "nodeId": "ns=1;s={prefix}.CoreVolts" }, "modelFeature": false, "twinPart": "power" },
+    { "key": "mem_used", "label": "Memory used", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.MemUsed" }, "modelFeature": false, "limitOp": ">", "limitValue": 90, "limitClear": 85, "twinPart": "ram" },
+    { "key": "disk_used", "label": "SD card used", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.DiskUsed" }, "modelFeature": false, "limitOp": ">", "limitValue": 90, "limitClear": 88, "twinPart": "sd" },
+    { "key": "undervoltage", "label": "Under-voltage", "unit": "", "digits": 0, "kind": "flag", "address": { "nodeId": "ns=1;s={prefix}.UnderVoltage" }, "modelFeature": false, "limitOp": ">", "limitValue": 0.5, "limitClear": 0.5, "twinPart": "power" },
+    { "key": "throttled", "label": "Throttled", "unit": "", "digits": 0, "kind": "flag", "address": { "nodeId": "ns=1;s={prefix}.Throttled" }, "modelFeature": false, "limitOp": ">", "limitValue": 0.5, "limitClear": 0.5, "twinPart": "soc" },
+    { "key": "soft_temp_limit", "label": "Soft temperature limit", "unit": "", "digits": 0, "kind": "flag", "address": { "nodeId": "ns=1;s={prefix}.SoftTempLimit" }, "modelFeature": false, "limitOp": ">", "limitValue": 0.5, "limitClear": 0.5, "twinPart": "cooling" }
+  ]
+}

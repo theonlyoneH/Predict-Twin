@@ -10,7 +10,7 @@ import { QueryTypes } from 'sequelize';
 import { sequelize } from '../models';
 import type { AlertDto, AlertSeverity, AlertStatus, HealthResult, LiveReading, MachineStatus, ScorerState, WsMessage } from '../types';
 import { AlertEngine, type EngineEvent } from './engine';
-import { RULES, RULES_BY_ID, type SystemSample } from './rules';
+import { BASE_RULES, RULES_BY_ID, type Rule, type SystemSample } from './rules';
 
 const STALE_AFTER_MS = 10_000;
 const SEVERITY_RANK: Record<AlertSeverity, number> = { info: 0, warning: 1, critical: 2 };
@@ -60,10 +60,12 @@ export interface AlertServiceDeps {
   statuses: () => MachineStatus[];
   scorerState: () => ScorerState;
   webhookUrl?: string | null;
+  /** Plant-limit rules of a machine (from its sensor config). */
+  thresholdRules?: (machineId: number) => Rule[];
 }
 
 export class AlertService {
-  readonly engine = new AlertEngine(RULES);
+  readonly engine = new AlertEngine(BASE_RULES);
   private chain: Promise<unknown> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
   private startedAt = Date.now();
@@ -97,7 +99,12 @@ export class AlertService {
   }
 
   onReading(r: LiveReading): void {
-    this.handle(this.engine.evaluate(r.machineId, 'reading', r, Date.parse(r.ts)));
+    const rules = this.deps.thresholdRules?.(r.machineId) ?? [...RULES_BY_ID.values()].filter((x) => x.input === 'reading');
+    this.handle(this.engine.evaluate(r.machineId, 'reading', r, Date.parse(r.ts), rules));
+  }
+
+  private ruleFor(machineId: number, ruleId: string): Rule | undefined {
+    return this.deps.thresholdRules?.(machineId).find((x) => x.id === ruleId) ?? RULES_BY_ID.get(ruleId);
   }
 
   systemTick(now = Date.now()): void {
@@ -241,7 +248,8 @@ export class AlertService {
   }
 
   private async persistRaise(e: Extract<EngineEvent, { type: 'raise' }>): Promise<void> {
-    const rule = RULES_BY_ID.get(e.ruleId)!;
+    const rule = this.ruleFor(e.machineId, e.ruleId);
+    if (!rule) return;
     const [row] = await sequelize.query<AlertRow>(
       `INSERT INTO alerts (machine_id, rule_id, severity, source, message, value, threshold, raised_at)
        VALUES (:m, :rule, :sev, :src, :msg, :value, :thr, :ts)

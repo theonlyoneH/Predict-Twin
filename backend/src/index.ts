@@ -1,37 +1,50 @@
 import http from 'node:http';
 import cors from 'cors';
 import express from 'express';
-import { Op } from 'sequelize';
-import { LIMITS } from './alerts/rules';
+import { LIMITS, thresholdRulesFor, type Rule } from './alerts/rules';
 import { AlertService } from './alerts/service';
 import { config } from './config';
 import { migrate } from './db/migrate';
+import { FleetManager } from './devices/manager';
+import { getProfile, ValidationError } from './devices/store';
+import type { MachineConfig } from './devices/types';
 import { EventLog } from './events';
 import { Ingestor } from './ingest';
-import { enabledMachines, initDb, Machine, SensorReading, sequelize } from './models';
-import { OpcFleetClient } from './opcClient';
+import { initDb, Machine, sequelize } from './models';
+import { baselineCount, healthyRows, readingsRange } from './readings';
 import { alertsRouter, extendWithAlerts } from './routes/alerts';
+import { configRouter } from './routes/config';
 import { fleetRouter } from './routes/fleet';
 import { extendWithHealth } from './routes/health';
-import { errorHandler, machinesRouter, toLive } from './routes/machines';
+import { errorHandler, machinesRouter } from './routes/machines';
 import { insertHealth, latestHealth } from './scoring/store';
 import { ScoringWorker } from './scoring/worker';
 import type { HealthResult, LiveReading, WsMessage } from './types';
 import { createWsHub } from './ws';
 
+async function lastResetAt(id: number): Promise<Date | null> {
+  const m = await Machine.findByPk(id);
+  return m?.lastResetAt ?? null;
+}
+
 async function main(): Promise<void> {
   if (config.migrateOnStart) await migrate();
   await initDb();
-  const machines = await enabledMachines();
-  console.log(`[db] connected, machines: ${machines.map((m) => `${m.name}(id ${m.id})`).join(', ')}`);
 
-  const fleet = new OpcFleetClient(
-    config.opcEndpoint,
-    machines.map((m) => ({ id: m.id, name: m.name, opcPrefix: m.opcPrefix ?? m.name })),
-  );
+  const fleet = new FleetManager();
   const ingestor = new Ingestor(config.ingestFlushMs);
   const liveLatest = new Map<number, LiveReading>();
   const events = new EventLog();
+  const rulesCache = new Map<number, Rule[]>();
+  const thresholdRules = (id: number) => {
+    let r = rulesCache.get(id);
+    if (!r) {
+      r = thresholdRulesFor(fleet.getMachine(id));
+      rulesCache.set(id, r);
+    }
+    return r;
+  };
+  fleet.on('config', () => rulesCache.clear());
 
   const worker = new ScoringWorker({
     scorerUrl: config.scorerUrl,
@@ -39,15 +52,24 @@ async function main(): Promise<void> {
     minRows: config.scoreMinRows,
     windowS: config.scoreWindowS,
     timeoutMs: config.scoreTimeoutMs,
+    featuresFor: (id) => fleet.featuresFor(id),
     getMachines: () =>
-      fleet.allStatuses().map((s) => ({ id: s.machineId, name: s.name, available: s.available && s.connected, speedFactor: s.speedFactor })),
+      fleet.allStatuses().map((s) => ({
+        id: s.machineId,
+        name: s.name,
+        available: s.available && s.connected,
+        speedFactor: s.speedFactor,
+        features: fleet.featuresFor(s.machineId),
+        profile: s.profile,
+      })),
     store: insertHealth,
+    onStored: (rows) => rows.forEach((h) => alerts.onHealth(h)),
     onHealth: (h: HealthResult) => hub.broadcast({ type: 'health', ...h }),
-    onStored: (rows: HealthResult[]) => rows.forEach((h) => alerts.onHealth(h)),
     onScorerState: (s) => {
       console.log(`[scoring] scorer ${s}`);
       fleet.setScorerState(s);
     },
+    onModel: (id, status, version) => fleet.setModelInfo(id, status, version),
   });
 
   const alerts = new AlertService({
@@ -55,26 +77,79 @@ async function main(): Promise<void> {
     statuses: () => fleet.allStatuses(),
     scorerState: () => worker.getState(),
     webhookUrl: config.alertWebhookUrl,
+    thresholdRules,
   });
 
-  // Resume scoring right after a restart: seed each buffer with recent readings from the DB,
-  // but never with readings from before the machine's last reset (the old, worn part).
-  const windowStart = Date.now() - config.scoreWindowS * 1000;
-  for (const m of machines) {
-    const since = new Date(Math.max(windowStart, m.lastResetAt ? m.lastResetAt.getTime() : 0));
-    const rows = await SensorReading.findAll({ where: { machineId: m.id, ts: { [Op.gt]: since } }, order: [['ts', 'ASC']] });
-    worker.seed(m.id, rows.map(toLive));
-  }
+  /** Seed a machine's scoring buffer with recent readings, never from before its last reset. */
+  const seed = async (id: number) => {
+    const reset = await lastResetAt(id);
+    const since = new Date(Math.max(Date.now() - config.scoreWindowS * 1000, reset ? reset.getTime() + 1 : 0));
+    worker.seed(id, await readingsRange(id, since, new Date(), config.scoreWindowS + 60));
+  };
 
+  // ---- model training & status -------------------------------------------------------------
+  const modelInfo = async (m: MachineConfig) => {
+    const st = fleet.getStatus(m.id);
+    const reset = await lastResetAt(m.id);
+    const profile = getProfile(m.profile);
+    const minutes = profile?.model.baselineMinutes ?? 30;
+    const rows = await baselineCount(m.id, reset);
+    return {
+      status: st?.modelStatus ?? 'unknown',
+      version: st?.modelVersion ?? null,
+      features: fleet.featuresFor(m.id),
+      pretrained: profile?.model.pretrained ?? null,
+      baseline: { rows, neededRows: minutes * 60, minutes, since: reset?.toISOString() ?? null },
+      help: profile?.model.baselineHelp ?? null,
+    };
+  };
+
+  const train = async (m: MachineConfig, body: Record<string, unknown>) => {
+    const features = m.sensors.filter((s) => s.modelFeature && s.kind === 'analog').map((s) => s.key);
+    if (features.length < 1) throw new ValidationError('mark at least one analog sensor as "use in model"');
+    const reset = await lastResetAt(m.id);
+    const minutes = Number(body.minutes) > 0 ? Number(body.minutes) : null;
+    const to = new Date();
+    const from = minutes ? new Date(to.getTime() - minutes * 60_000) : (reset ?? new Date(to.getTime() - 6 * 3600_000));
+    const rows = (await healthyRows(m.id, from, to)).filter((r) => features.every((f) => typeof r.values[f] === 'number'));
+    if (rows.length < 300) throw new ValidationError(`only ${rows.length} healthy rows since ${from.toISOString()}; collect at least 5 minutes (300 rows)`);
+    const profile = getProfile(m.profile);
+    const residual = profile?.model.residual && features.includes(profile.model.residual.target) ? profile.model.residual : null;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 120_000);
+    try {
+      const res = await fetch(`${config.scorerUrl}/train`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          machine: m.name,
+          features,
+          residual,
+          readings: rows.map((r) => ({ ts: r.ts, ...Object.fromEntries(features.map((f) => [f, r.values[f]])) })),
+        }),
+        signal: ctrl.signal,
+      });
+      const out = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) throw new ValidationError(`training failed: ${JSON.stringify(out.detail ?? out)}`);
+      worker.reset(m.id);
+      await seed(m.id);
+      events.record(m.id, 'model_trained', { rows: rows.length, from: from.toISOString(), to: to.toISOString(), version: out.model_version });
+      return out;
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  // ---- HTTP ------------------------------------------------------------------------------------
   const app = express();
   app.use(cors());
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
   app.get('/api/status', (_req, res) => {
     const statuses = fleet.allStatuses();
     res.json({
       ok: true,
-      // Phase-1 shape kept for compatibility: global connection + first machine's live fields.
-      opc: { ...(statuses[0] ?? {}), connected: fleet.isConnected(), endpoint: fleet.getEndpoint() },
+      // Phase-1 shape kept for compatibility: first machine's live fields + overall connection.
+      opc: { ...(statuses[0] ?? {}), connected: fleet.isConnected() },
       machines: statuses,
       scorer: worker.getState(),
       scorerUrl: config.scorerUrl,
@@ -82,6 +157,7 @@ async function main(): Promise<void> {
     });
   });
   app.get('/api/config/limits', (_req, res) => res.json(LIMITS));
+  app.use('/api', configRouter(fleet));
   app.use('/api/alerts', alertsRouter(alerts));
   app.use(
     '/api/machines',
@@ -98,6 +174,13 @@ async function main(): Promise<void> {
           }
         });
       },
+      onChanged: (id) => {
+        rulesCache.delete(id);
+        worker.reset(id);
+        void seed(id);
+      },
+      train,
+      modelInfo,
     }),
   );
   app.use(
@@ -123,9 +206,7 @@ async function main(): Promise<void> {
   app.use(errorHandler);
 
   const server = http.createServer(app);
-  const hub = createWsHub(server, () =>
-    fleet.allStatuses().map((s): WsMessage => ({ type: 'status', machineId: s.machineId, data: s })),
-  );
+  const hub = createWsHub(server, () => fleet.allStatuses().map((s): WsMessage => ({ type: 'status', machineId: s.machineId, data: s })));
 
   fleet.on('reading', (r: LiveReading) => {
     liveLatest.set(r.machineId, r);
@@ -135,12 +216,11 @@ async function main(): Promise<void> {
     hub.broadcast({ type: 'reading', machineId: r.machineId, data: r });
   });
   fleet.on('status', (s) => {
-    console.log(`[opc] ${s.name} connected=${s.connected} available=${s.available} mode=${s.mode} speedFactor=${s.speedFactor}`);
     hub.broadcast({ type: 'status', machineId: s.machineId, data: s });
     events.onStatus(s);
   });
   fleet.on('reset', (machineId: number) => {
-    console.log(`[opc] machine ${machineId} reset: scoring history cleared`);
+    console.log(`[fleet] machine ${machineId} reset: scoring history cleared`);
     worker.reset(machineId);
     events.record(machineId, 'reset');
     Machine.update({ lastResetAt: new Date() }, { where: { id: machineId } }).catch((err) => console.error('[db] last_reset_at', err));
@@ -149,13 +229,14 @@ async function main(): Promise<void> {
 
   ingestor.start();
   await alerts.start();
-  worker.start();
   await new Promise<void>((resolve) => server.listen(config.port, resolve));
   console.log(`[api] listening on http://localhost:${config.port}  (WebSocket at ws://localhost:${config.port}/ws)`);
-  console.log(`[scoring] scorer ${config.scorerUrl}, every ${config.scoreIntervalMs} ms, window ${config.scoreWindowS} s`);
 
-  // Don't block the API on the OPC server being up: connect() retries forever.
-  fleet.start().catch((err) => console.error('[opc] failed to start', err));
+  await fleet.start();
+  for (const id of fleet.machineIds()) await seed(id);
+  worker.start();
+  console.log(`[fleet] ${fleet.allStatuses().map((s) => `${s.name} (${s.connectionKind ?? 'no connection'})`).join(', ')}`);
+  console.log(`[scoring] scorer ${config.scorerUrl}, every ${config.scoreIntervalMs} ms, window ${config.scoreWindowS} s`);
 
   const shutdown = async () => {
     console.log('[api] shutting down');

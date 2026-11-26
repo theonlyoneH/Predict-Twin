@@ -7,7 +7,8 @@ const T0 = Date.parse('2026-12-01T10:00:00Z');
 const iso = (s: number) => new Date(T0 + s * 1000).toISOString();
 
 function reading(machineId: number, s: number, quality = 0): LiveReading {
-  return { machineId, ts: iso(s), temperature: 55, vibration: 1.8, current: 12, rpm: 1480, quality, simMode: 'normal', simWear: 0 };
+  const values = { temperature: 55, vibration: 1.8, current: 12, rpm: 1480 };
+  return { machineId, ts: iso(s), values, ...values, quality, simMode: 'normal', simWear: 0 };
 }
 
 function result(s: number, warmup = false): ScorerResult {
@@ -47,7 +48,7 @@ function makeWorker(over: Partial<WorkerOptions> = {}) {
     minRows: 30,
     windowS: 300,
     timeoutMs: 4000,
-    getMachines: () => [{ id: 1, name: 'M1', available: true, speedFactor: 51840 }],
+    getMachines: () => [{ id: 1, name: 'M1', available: true, speedFactor: 51840, features: ['temperature', 'vibration', 'current', 'rpm'] }],
     store: async (rows) => {
       stored.push(...rows);
     },
@@ -91,7 +92,7 @@ describe('ScoringWorker', () => {
     const { w } = makeWorker({ capacity: 600 });
     w.push(reading(1, 0));
     w.push(reading(1, 1, 2)); // bad quality
-    w.push({ ...reading(1, 2), rpm: null });
+    w.push({ ...reading(1, 2), values: { temperature: 55, vibration: 1.8, current: 12, rpm: null } });
     w.push(reading(1, 0)); // duplicate ts
     w.push(reading(1, 3, 1)); // uncertain is fine
     expect(w.bufferSize(1)).toBe(2);
@@ -181,6 +182,30 @@ describe('ScoringWorker', () => {
     expect(w.getState()).toBe('up');
     expect(states).toEqual(['down', 'up']);
     expect(stored.length).toBeGreaterThan(0);
+  });
+
+  it('untrained answer: nothing stored, model status reported', async () => {
+    const untrained = vi.fn(async () => new Response(JSON.stringify({ status: 'untrained', model_version: null, results: [] }), { status: 200 }));
+    const models: string[] = [];
+    const { w, stored } = makeWorker({ fetchImpl: untrained as unknown as typeof fetch, onModel: (_id, st) => models.push(st) });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    expect(stored).toHaveLength(0);
+    expect(models).toEqual(['untrained']);
+  });
+
+  it('sends only the configured features', async () => {
+    const fetchImpl = echoScorer();
+    const { w } = makeWorker({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      featuresFor: () => ['temperature', 'rpm'],
+      getMachines: () => [{ id: 1, name: 'M1', available: true, speedFactor: null, features: ['temperature', 'rpm'] }],
+    });
+    for (let s = 0; s < 40; s++) w.push(reading(1, s));
+    await w.tick();
+    const body = JSON.parse(String(fetchImpl.mock.calls[0][1]!.body));
+    expect(Object.keys(body.readings[0]).sort()).toEqual(['rpm', 'temperature', 'ts']);
+    expect(body.features).toEqual(['temperature', 'rpm']);
   });
 
   it('a 4xx (bad request) is logged but does not mark the scorer down', async () => {

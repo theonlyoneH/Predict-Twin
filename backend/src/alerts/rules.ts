@@ -7,6 +7,7 @@
  * to the frontend, so UI and engine always use the same numbers.
  */
 import limitsJson from './limits.json';
+import type { MachineConfig, SensorConfig } from '../devices/types';
 import type { AlertSeverity, AlertSource, HealthResult, LiveReading } from '../types';
 
 export type SensorKey = 'temperature' | 'vibration' | 'current' | 'rpm';
@@ -61,23 +62,52 @@ export interface Rule<I extends RuleInput = RuleInput> {
 
 const fmt = (v: number | null, d = 1) => (v == null ? '—' : v.toFixed(d));
 
-function threshold(key: SensorKey, id: string, label: string, digits: number): Rule<'reading'> {
-  const l = LIMITS.sensors[key];
-  const over = (v: number | null, lim: number) => v != null && (l.op === '>' ? v > lim : v < lim);
-  const back = (v: number | null, lim: number) => v != null && (l.op === '>' ? v < lim : v > lim);
-  return {
-    id,
-    source: 'threshold',
-    severity: 'warning',
-    input: 'reading',
-    raise: (r) => over(r[key], l.value),
-    clear: (r) => back(r[key], l.clear),
-    raiseForS: 5,
-    clearForS: 30,
-    value: (r) => r[key],
-    threshold: l.value,
-    message: (v) => `${label} ${fmt(v, digits)} ${l.unit} ${l.op} plant limit ${l.value} ${l.unit}`,
+/** Phase 2 rule ids for the pump sensors (kept so existing alerts and the smoke test still match). */
+const LEGACY_IDS: Record<string, string> = { temperature: 'TH_TEMP', vibration: 'TH_VIB', current: 'TH_CURRENT', rpm: 'TH_RPM' };
+
+export function thresholdRuleId(key: string): string {
+  return LEGACY_IDS[key] ?? 'TH_' + key.toUpperCase();
+}
+
+/** Plant-limit rule for one configured sensor. Flags (0/1) raise after 2 s and clear after 10 s. */
+export function thresholdRule(s: SensorConfig): Rule<'reading'> | null {
+  if (!s.limitOp || s.limitValue == null) return null;
+  const op = s.limitOp;
+  const lim = s.limitValue;
+  const clr = s.limitClear ?? lim;
+  const get = (r: LiveReading) => {
+    const v = (r.values ?? (r as Record<string, unknown>))[s.key];
+    return typeof v === 'number' ? v : null;
   };
+  const flag = s.kind === 'flag';
+  return {
+    id: thresholdRuleId(s.key),
+    source: 'threshold',
+    severity: flag && /volt/i.test(s.key) ? 'critical' : 'warning',
+    input: 'reading',
+    raise: (r) => {
+      const v = get(r);
+      return v != null && (op === '>' ? v > lim : v < lim);
+    },
+    clear: (r) => {
+      const v = get(r);
+      if (v == null) return false;
+      if (op === '>') return flag ? v <= clr : v < clr;
+      return flag ? v >= clr : v > clr;
+    },
+    raiseForS: flag ? 2 : 5,
+    clearForS: flag ? 10 : 30,
+    value: get,
+    threshold: lim,
+    message: (v) =>
+      flag
+        ? s.label + ': reported by the device'
+        : (s.label + ' ' + fmt(v, s.digits) + ' ' + s.unit + ' ' + op + ' limit ' + lim + ' ' + s.unit).replace(/\s+/g, ' '),
+  };
+}
+
+export function thresholdRulesFor(m: MachineConfig | undefined): Rule[] {
+  return (m?.sensors ?? []).map(thresholdRule).filter((x): x is Rule<'reading'> => x !== null) as Rule[];
 }
 
 const ai = LIMITS.ai;
@@ -135,10 +165,6 @@ export const RULES: Rule[] = [
     threshold: ai.riskHigh,
     message: (v) => `Failure risk ${fmt(v)} % above ${ai.riskHigh} %`,
   } as Rule<'health'>,
-  threshold('temperature', 'TH_TEMP', 'Temperature', 1),
-  threshold('vibration', 'TH_VIB', 'Vibration', 2),
-  threshold('current', 'TH_CURRENT', 'Current', 2),
-  threshold('rpm', 'TH_RPM', 'Speed', 0),
   {
     id: 'SYS_STALE',
     source: 'system',
@@ -167,4 +193,26 @@ export const RULES: Rule[] = [
   } as Rule<'system'>,
 ];
 
-export const RULES_BY_ID = new Map(RULES.map((r) => [r.id, r]));
+/** AI + system rules (same for every machine); plant-limit rules come from each machine's sensors. */
+export const BASE_RULES = RULES;
+
+/** Pump threshold rules from limits.json (tests and machines without their own config). */
+export const PUMP_THRESHOLD_RULES: Rule[] = (['temperature', 'vibration', 'current', 'rpm'] as SensorKey[]).map((k, i) => {
+  const l = LIMITS.sensors[k];
+  return thresholdRule({
+    key: k,
+    label: ['Temperature', 'Vibration', 'Current', 'Speed'][i],
+    unit: l.unit,
+    digits: [1, 2, 2, 0][i],
+    kind: 'analog',
+    address: { nodeId: '' },
+    modelFeature: true,
+    limitOp: l.op,
+    limitValue: l.value,
+    limitClear: l.clear,
+    twinPart: null,
+    sort: i,
+  })! as Rule;
+});
+
+export const RULES_BY_ID = new Map([...RULES, ...PUMP_THRESHOLD_RULES].map((r) => [r.id, r]));

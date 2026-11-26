@@ -3,10 +3,10 @@
  * `flushMs` instead of one INSERT per value. If the DB is down the batch
  * goes back on the buffer (capped) and is retried on the next flush.
  */
-import { SensorReading } from './models';
+import { insertReadings } from './readings';
 import type { LiveReading } from './types';
 
-const MAX_BUFFER = 20_000; // ~5.5h of 1 Hz data
+const MAX_BUFFER = 50_000; // ~4.6 h of 1 Hz data for 3 machines
 
 export class Ingestor {
   private buffer: LiveReading[] = [];
@@ -35,22 +35,9 @@ export class Ingestor {
     this.flushing = true;
     const batch = this.buffer.splice(0, this.buffer.length);
     try {
-      await SensorReading.bulkCreate(
-        batch.map((r) => ({
-          machineId: r.machineId,
-          ts: new Date(r.ts),
-          temperature: r.temperature,
-          vibration: r.vibration,
-          current: r.current,
-          rpm: r.rpm,
-          quality: r.quality,
-          simMode: r.simMode,
-          simWear: r.simWear,
-        })),
-        { validate: false, returning: false },
-      );
+      for (let i = 0; i < batch.length; i += 2000) await insertReadings(batch.slice(i, i + 2000));
       this.written += batch.length;
-      if (Date.now() - this.lastLog > 30_000) {
+      if (Date.now() - this.lastLog > 60_000) {
         console.log(`[ingest] ${this.written} rows written so far`);
         this.lastLog = Date.now();
       }
