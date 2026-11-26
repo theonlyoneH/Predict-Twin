@@ -1,0 +1,5 @@
+[
+  { "name": "M1", "seed": 7,  "wearRateMultiplier": 1.0, "initialMode": "normal",    "initialWear": 0.0 },
+  { "name": "M2", "seed": 11, "wearRateMultiplier": 1.4, "initialMode": "normal",    "initialWear": 0.0 },
+  { "name": "M3", "seed": 23, "wearRateMultiplier": 0.7, "initialMode": "degrading", "initialWear": 0.05 }
+]

@@ -1,72 +1,69 @@
 /**
- * Fake machine "M1" exposed as an OPC UA server.
+ * Simulated machines exposed on one OPC UA server.
  *
- *   ns=1;s=M1.Temperature   Double  degC          (read)
- *   ns=1;s=M1.Vibration     Double  mm/s RMS      (read)
- *   ns=1;s=M1.Current       Double  A             (read)
- *   ns=1;s=M1.RPM           Double  rev/min       (read)
- *   ns=1;s=M1.Mode          String  normal|degrading|failed   (read/write)
- *   ns=1;s=M1.SpeedFactor   Double  wear time multiplier       (read/write)
- *   ns=1;s=M1.Reset()       Method  wear -> 0, mode -> normal
- *   ns=1;s=M1.Sim.Wear      Double  hidden wear w (0..1) - ground truth for
+ * For every machine Mx listed in machines.json:
+ *   ns=1;s=Mx.Temperature   Double  degC          (read)
+ *   ns=1;s=Mx.Vibration     Double  mm/s RMS      (read)
+ *   ns=1;s=Mx.Current       Double  A             (read)
+ *   ns=1;s=Mx.RPM           Double  rev/min       (read)
+ *   ns=1;s=Mx.Mode          String  normal|degrading|failed   (read/write)
+ *   ns=1;s=Mx.SpeedFactor   Double  wear time multiplier       (read/write)
+ *   ns=1;s=Mx.Reset()       Method  wear -> 0, mode -> normal
+ *   ns=1;s=Mx.Sim.Wear      Double  hidden wear w (0..1) - ground truth for
  *                                   ML labelling only, never a model input
  *
- * All four sensors are updated together once per tick with the same
- * source timestamp, so a client can merge them into one row per second.
+ * One tick loop updates every machine; each machine's four sensors share one
+ * source timestamp per tick, so a client can merge them into one row per second.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   DataType,
+  Namespace,
   OPCUAServer,
   StatusCodes,
+  UAObject,
   UAVariable,
   Variant,
   VariantArrayType,
   makeEUInformation,
   standardUnits,
 } from 'node-opcua';
-import { DEMO_SPEED_FACTOR, DegradationModel, Tick, isMode } from './degradation';
+import { DEMO_SPEED_FACTOR, MachineSim, Tick, isMode, parseMachines } from './degradation';
 
 const PORT = Number(process.env.OPCUA_PORT ?? 4840);
 const TICK_MS = Number(process.env.TICK_MS ?? 1000);
-const MACHINE = 'M1';
+const MACHINES_FILE = resolve(process.env.MACHINES_FILE ?? resolve(__dirname, '..', 'machines.json'));
 
-async function main(): Promise<void> {
-  const model = new DegradationModel();
-  if (process.env.SPEED_FACTOR) model.speedFactor = Number(process.env.SPEED_FACTOR);
+type SensorKey = keyof Omit<Tick, 'wear' | 'mode'>;
 
-  const server = new OPCUAServer({
-    port: PORT,
-    resourcePath: '/UA/PredictTwin',
-    buildInfo: {
-      productName: 'PredictTwinSimulator',
-      buildNumber: '1',
-      buildDate: new Date(),
-    },
-  });
-  await server.initialize();
+interface Exposed {
+  sim: MachineSim;
+  sensors: Record<SensorKey, UAVariable>;
+  last: Tick;
+}
 
-  const addressSpace = server.engine.addressSpace!;
-  const ns = addressSpace.getOwnNamespace();
-
+function addMachine(ns: Namespace, objects: UAObject, sim: MachineSim): Exposed {
+  const name = sim.name;
   const machine = ns.addObject({
-    organizedBy: addressSpace.rootFolder.objects,
-    browseName: MACHINE,
-    nodeId: `s=${MACHINE}`,
+    organizedBy: objects,
+    browseName: name,
+    nodeId: `s=${name}`,
     description: 'Simulated rotating machine (motor + pump) with gradual bearing wear',
   });
 
-  const sensor = (name: string, unit: ReturnType<typeof makeEUInformation>, low: number, high: number) =>
+  const sensor = (browse: string, unit: ReturnType<typeof makeEUInformation>, low: number, high: number) =>
     ns.addAnalogDataItem({
       componentOf: machine,
-      browseName: name,
-      nodeId: `s=${MACHINE}.${name}`,
+      browseName: browse,
+      nodeId: `s=${name}.${browse}`,
       dataType: DataType.Double,
       engineeringUnitsRange: { low, high },
       engineeringUnits: unit,
       minimumSamplingInterval: TICK_MS,
     });
 
-  const sensors: Record<keyof Omit<Tick, 'wear' | 'mode'>, UAVariable> = {
+  const sensors: Record<SensorKey, UAVariable> = {
     temperature: sensor('Temperature', standardUnits.degree_celsius, 0, 150),
     vibration: sensor('Vibration', makeEUInformation('MMS', 'mm/s', 'millimetre per second (RMS)'), 0, 50),
     current: sensor('Current', standardUnits.ampere, 0, 50),
@@ -76,18 +73,18 @@ async function main(): Promise<void> {
   ns.addVariable({
     componentOf: machine,
     browseName: 'Mode',
-    nodeId: `s=${MACHINE}.Mode`,
+    nodeId: `s=${name}.Mode`,
     dataType: 'String',
     accessLevel: 'CurrentRead | CurrentWrite',
     userAccessLevel: 'CurrentRead | CurrentWrite',
     description: 'normal | degrading | failed',
     minimumSamplingInterval: 250,
     value: {
-      get: () => new Variant({ dataType: DataType.String, value: model.mode }),
+      get: () => new Variant({ dataType: DataType.String, value: sim.mode }),
       set: (variant: Variant) => {
         if (!isMode(variant.value)) return StatusCodes.BadOutOfRange;
-        model.setMode(variant.value);
-        console.log(`[sim] mode -> ${model.mode}`);
+        sim.setMode(variant.value);
+        console.log(`[sim] ${name} mode -> ${sim.mode}`);
         return StatusCodes.Good;
       },
     },
@@ -96,19 +93,19 @@ async function main(): Promise<void> {
   ns.addVariable({
     componentOf: machine,
     browseName: 'SpeedFactor',
-    nodeId: `s=${MACHINE}.SpeedFactor`,
+    nodeId: `s=${name}.SpeedFactor`,
     dataType: 'Double',
     accessLevel: 'CurrentRead | CurrentWrite',
     userAccessLevel: 'CurrentRead | CurrentWrite',
     description: 'Wear-time multiplier; 1 = real time (~6 months to failure)',
     minimumSamplingInterval: 250,
     value: {
-      get: () => new Variant({ dataType: DataType.Double, value: model.speedFactor }),
+      get: () => new Variant({ dataType: DataType.Double, value: sim.speedFactor }),
       set: (variant: Variant) => {
         const v = Number(variant.value);
         if (!Number.isFinite(v) || v <= 0) return StatusCodes.BadOutOfRange;
-        model.speedFactor = v;
-        console.log(`[sim] speedFactor -> ${v}`);
+        sim.speedFactor = v;
+        console.log(`[sim] ${name} speedFactor -> ${v}`);
         return StatusCodes.Good;
       },
     },
@@ -119,62 +116,83 @@ async function main(): Promise<void> {
   const simFolder = ns.addObject({
     componentOf: machine,
     browseName: 'Sim',
-    nodeId: `s=${MACHINE}.Sim`,
+    nodeId: `s=${name}.Sim`,
     description: 'Simulation ground truth - not part of the machine',
   });
   ns.addVariable({
     componentOf: simFolder,
     browseName: 'Wear',
-    nodeId: `s=${MACHINE}.Sim.Wear`,
+    nodeId: `s=${name}.Sim.Wear`,
     dataType: 'Double',
     description: 'Hidden wear variable w: 0 = new, 1 = failed (simulation ground truth)',
     minimumSamplingInterval: 250,
-    value: { get: () => new Variant({ dataType: DataType.Double, value: model.wear }) },
+    value: { get: () => new Variant({ dataType: DataType.Double, value: sim.wear }) },
   });
 
   const reset = ns.addMethod(machine, {
     browseName: 'Reset',
-    nodeId: `s=${MACHINE}.Reset`,
+    nodeId: `s=${name}.Reset`,
     description: 'Replace the worn part: wear -> 0, mode -> normal',
     inputArguments: [],
     outputArguments: [],
   });
   reset.bindMethod((_inputArguments, _context, callback) => {
-    model.reset();
-    console.log('[sim] reset: wear -> 0, mode -> normal');
+    sim.reset();
+    console.log(`[sim] ${name} reset: wear -> 0, mode -> normal`);
     callback(null, { statusCode: StatusCodes.Good, outputArguments: [] });
   });
 
+  return { sim, sensors, last: sim.step(0) };
+}
+
+function publish(m: Exposed, now: Date): void {
+  for (const key of Object.keys(m.sensors) as SensorKey[]) {
+    m.sensors[key].setValueFromSource(
+      new Variant({ dataType: DataType.Double, arrayType: VariantArrayType.Scalar, value: m.last[key] }),
+      StatusCodes.Good,
+      now,
+    );
+  }
+}
+
+async function main(): Promise<void> {
+  const configs = parseMachines(JSON.parse(readFileSync(MACHINES_FILE, 'utf8')));
+  const speedFactor = process.env.SPEED_FACTOR ? Number(process.env.SPEED_FACTOR) : undefined;
+  const sims = configs.map((c) => new MachineSim(c, { speedFactor }));
+
+  const server = new OPCUAServer({
+    port: PORT,
+    resourcePath: '/UA/PredictTwin',
+    buildInfo: { productName: 'PredictTwinSimulator', buildNumber: '2', buildDate: new Date() },
+  });
+  await server.initialize();
+
+  const addressSpace = server.engine.addressSpace!;
+  const ns = addressSpace.getOwnNamespace();
+  const machines = sims.map((sim) => addMachine(ns, addressSpace.rootFolder.objects, sim));
+
   let ticks = 0;
-  let last: Tick = model.step(0);
-  const publish = (t: Tick) => {
-    const now = new Date();
-    for (const key of Object.keys(sensors) as (keyof typeof sensors)[]) {
-      sensors[key].setValueFromSource(
-        new Variant({ dataType: DataType.Double, arrayType: VariantArrayType.Scalar, value: t[key] }),
-        StatusCodes.Good,
-        now,
-      );
-    }
-  };
-  publish(last);
+  const start = new Date();
+  for (const m of machines) publish(m, start);
 
   const timer = setInterval(() => {
-    last = model.step(TICK_MS / 1000);
-    publish(last);
+    for (const m of machines) {
+      m.last = m.sim.step(TICK_MS / 1000);
+      publish(m, new Date());
+    }
     if (++ticks % 10 === 0) {
       console.log(
-        `[sim] mode=${last.mode.padEnd(9)} w=${last.wear.toFixed(3)} ` +
-          `T=${last.temperature.toFixed(1)}C V=${last.vibration.toFixed(2)}mm/s ` +
-          `I=${last.current.toFixed(2)}A RPM=${last.rpm.toFixed(0)}`,
+        '[sim] ' + machines.map((m) => `${m.sim.name} ${m.last.mode.padEnd(9)} w=${m.last.wear.toFixed(3)}`).join(' | '),
       );
     }
   }, TICK_MS);
 
   await server.start();
-  const endpoint = server.getEndpointUrl();
-  console.log(`[sim] OPC UA server listening at ${endpoint}`);
-  console.log(`[sim] tick=${TICK_MS}ms speedFactor=${model.speedFactor} (demo default ${DEMO_SPEED_FACTOR})`);
+  console.log(`[sim] OPC UA server listening at ${server.getEndpointUrl()}`);
+  console.log(
+    `[sim] machines ${configs.map((c) => c.name).join(', ')} from ${MACHINES_FILE}; ` +
+      `tick=${TICK_MS}ms speedFactor=${sims[0].speedFactor} (demo default ${DEMO_SPEED_FACTOR})`,
+  );
 
   const shutdown = async () => {
     clearInterval(timer);
