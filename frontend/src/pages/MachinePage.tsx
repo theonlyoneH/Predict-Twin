@@ -1,7 +1,7 @@
 import { Link, Navigate, NavLink, useParams } from 'react-router-dom';
 import { MachineSwitcher, PageHeader } from '../components/Shell';
 import { EmptyState } from '../components/ui';
-import { useAlerts, useFleet } from '../hooks/useData';
+import { useAlerts, useFleet, useMachineConfig } from '../hooks/useData';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { AlertsTab } from './machine/AlertsTab';
 import { EventsTab } from './machine/EventsTab';
@@ -9,8 +9,17 @@ import { OverviewTab } from './machine/OverviewTab';
 import { SensorsTab } from './machine/SensorsTab';
 import { SettingsTab } from './machine/SettingsTab';
 
-// Categorical slots 1-4, fixed per sensor so a sensor keeps its colour everywhere.
+// Categorical slots in fixed order: a machine's n-th analog sensor always gets slot n (8 slots).
 export const SENSOR_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)'];
+export const sensorColor = (i: number) => `var(--series-${(i % 8) + 1})`;
+
+export const PROFILE_LABEL: Record<string, string> = {
+  pump: 'Pump',
+  'raspberry-pi-4b': 'Raspberry Pi 4B',
+  'ifm-al1342': 'ifm AL1342 (Modbus TCP)',
+  'ifm-iotcore': 'ifm IO-Link master (IoT Core)',
+  custom: 'Custom machine',
+};
 
 export const MODE_BADGE: Record<string, { cls: string; icon: string; label: string }> = {
   normal: { cls: 'good', icon: '✓', label: 'Normal' },
@@ -43,6 +52,7 @@ export function MachinePage() {
   const live = useWebSocket(machineId);
   const { alerts: open } = useAlerts(['active', 'acknowledged'], machineId);
   const { status, socketOpen } = live;
+  const { config, reload: reloadConfig } = useMachineConfig(machineId);
 
   const known = machines?.find((m) => m.id === machineId);
   if (!Number.isInteger(machineId) || machineId <= 0 || (machines && !known)) {
@@ -67,7 +77,7 @@ export function MachinePage() {
         back="/"
         crumbs={[{ label: 'Fleet', to: '/' }, { label: name, to: tab === 'overview' ? undefined : `/machines/${machineId}` }, ...(tab === 'overview' ? [] : [{ label: tabLabel }])]}
         title={name}
-        subtitle={known?.location ?? undefined}
+        subtitle={[known?.location, PROFILE_LABEL[config?.profile ?? known?.profile ?? ''], config?.simulated ? 'simulated' : null].filter(Boolean).join(' · ') || undefined}
         titleSlot={
           <div className="badges">
             <span className={`badge ${isLive ? 'good' : 'critical'}`}>
@@ -94,11 +104,11 @@ export function MachinePage() {
       </nav>
 
       <div className="tab-panel">
-        {tab === 'overview' && <OverviewTab machineId={machineId} live={live} />}
-        {tab === 'sensors' && <SensorsTab machineId={machineId} name={name} live={live} />}
+        {tab === 'overview' && <OverviewTab machineId={machineId} live={live} config={config} />}
+        {tab === 'sensors' && <SensorsTab machineId={machineId} name={name} live={live} config={config} />}
         {tab === 'alerts' && <AlertsTab machineId={machineId} name={name} />}
         {tab === 'events' && <EventsTab machineId={machineId} />}
-        {tab === 'settings' && <SettingsTab machineId={machineId} name={name} location={known?.location ?? null} live={live} />}
+        {tab === 'settings' && <SettingsTab machineId={machineId} live={live} config={config} reloadConfig={reloadConfig} />}
       </div>
     </>
   );

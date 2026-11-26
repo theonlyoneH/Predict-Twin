@@ -1,4 +1,4 @@
-import type { Alert, AlertStatus, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, TimelineEvent } from './types';
+import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, MachineConfig, ModelInfo, Profile, TimelineEvent } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -45,4 +45,29 @@ export const api = {
   setSpeed: (machineId: number, speedFactor: number) =>
     request(`/machines/${machineId}/speed`, { method: 'POST', body: JSON.stringify({ speedFactor }) }),
   reset: (machineId: number) => request(`/machines/${machineId}/reset`, { method: 'POST' }),
+  knob: (machineId: number, key: string, value: unknown) =>
+    request(`/machines/${machineId}/knob`, { method: 'POST', body: JSON.stringify({ key, value }) }),
+
+  // configurable machines
+  machines: () => request<MachineConfig[]>('/machines'),
+  machineConfig: (id: number) => request<MachineConfig>(`/machines/${id}/config`),
+  createMachine: (body: Record<string, unknown>) => request<MachineConfig>('/machines', { method: 'POST', body: JSON.stringify(body) }),
+  updateMachine: (id: number, body: Record<string, unknown>) =>
+    request<MachineConfig>(`/machines/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteMachine: (id: number) => request(`/machines/${id}`, { method: 'DELETE' }),
+  model: (id: number) => request<ModelInfo>(`/machines/${id}/model`),
+  train: (id: number, minutes?: number) =>
+    request<{ model_version: string; report: Record<string, unknown> }>(`/machines/${id}/train`, { method: 'POST', body: JSON.stringify({ minutes }) }),
+  profiles: () => request<Profile[]>('/profiles'),
+  connections: () => request<Connection[]>('/connections'),
+  createConnection: (body: Record<string, unknown>) => request<Connection>('/connections', { method: 'POST', body: JSON.stringify(body) }),
+  updateConnection: (id: number, body: Record<string, unknown>) =>
+    request<Connection>(`/connections/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteConnection: (id: number) => request(`/connections/${id}`, { method: 'DELETE' }),
+  testConnection: (body: Record<string, unknown>) =>
+    request<{ ok: boolean; error?: string; nodes?: BrowseNode[]; registers?: number[]; ports?: Record<string, string> }>('/connections/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  browse: (connectionId: number, nodeId?: string) => request<BrowseNode[]>(`/connections/${connectionId}/browse${qs({ nodeId })}`),
 };

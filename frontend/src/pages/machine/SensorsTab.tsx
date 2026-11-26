@@ -3,12 +3,12 @@ import { api } from '../../api';
 import { IconChart, IconDownload, IconTable } from '../../components/icons';
 import { SensorChart } from '../../components/SensorChart';
 import { StatCard } from '../../components/StatCard';
-import { Button, Segmented } from '../../components/ui';
-import { RANGES, useLimits, type Range } from '../../hooks/useData';
+import { Button, EmptyState, Segmented, Skeleton } from '../../components/ui';
+import { RANGES, type Range } from '../../hooks/useData';
 import type { useWebSocket } from '../../hooks/useWebSocket';
-import { SENSORS, type LiveReading } from '../../types';
+import { sensorLimit, type LiveReading, type MachineConfig } from '../../types';
 import { downloadCsv, fmtDateTime } from '../../util';
-import { SENSOR_COLORS } from '../MachinePage';
+import { sensorColor } from '../MachinePage';
 
 /** Live: the socket buffer. Longer ranges: server-side buckets, refreshed every 15 s. */
 function useReadings(machineId: number, range: Range, liveRows: LiveReading[]) {
@@ -32,27 +32,62 @@ function useReadings(machineId: number, range: Range, liveRows: LiveReading[]) {
   return range === 'live' ? liveRows : (rows ?? []);
 }
 
-export function SensorsTab({ machineId, name, live }: { machineId: number; name: string; live: ReturnType<typeof useWebSocket> }) {
+const fmt = (v: number | null | undefined, digits: number) => (v == null ? '—' : v.toFixed(digits));
+
+export function SensorsTab({
+  machineId,
+  name,
+  live,
+  config,
+}: {
+  machineId: number;
+  name: string;
+  live: ReturnType<typeof useWebSocket>;
+  config: MachineConfig | null;
+}) {
   const [range, setRange] = useState<Range>('live');
   const [view, setView] = useState<'chart' | 'table'>('chart');
-  const limits = useLimits()?.sensors;
   const rows = useReadings(machineId, range, live.readings);
   const latest = live.readings.at(-1);
+
+  if (!config) return <Skeleton height={300} />;
+  const sensors = [...config.sensors].sort((a, b) => a.sort - b.sort);
+  if (!sensors.length) return <EmptyState title="No sensors configured">Add sensors in the Settings tab.</EmptyState>;
+  const analog = sensors.filter((s) => s.kind !== 'flag');
+  const flags = sensors.filter((s) => s.kind === 'flag');
 
   const exportCsv = () =>
     downloadCsv(
       `${name}-sensors-${range}.csv`,
-      [{ key: 'ts', label: 'timestamp' }, ...SENSORS.map((s) => ({ key: s.key, label: `${s.label} (${s.unit})` })), { key: 'quality', label: 'quality' }],
-      rows as unknown as Record<string, unknown>[],
+      [{ key: 'ts', label: 'timestamp' }, ...sensors.map((s) => ({ key: s.key, label: `${s.label}${s.unit ? ` (${s.unit})` : ''}` })), { key: 'quality', label: 'quality' }],
+      rows.map((r) => ({ ts: r.ts, quality: r.quality, ...r.values })),
     );
 
   return (
     <div className="stack-lg">
       <section className="stats" aria-label="Current sensor values">
-        {SENSORS.map((s, i) => (
-          <StatCard key={s.key} meta={s} limit={limits?.[s.key]} value={latest?.[s.key]} color={SENSOR_COLORS[i]} />
+        {analog.map((s, i) => (
+          <StatCard key={s.key} meta={s} limit={sensorLimit(s)} value={latest?.values?.[s.key]} color={sensorColor(i)} />
         ))}
       </section>
+
+      {flags.length > 0 && (
+        <section className="card flags" aria-label="Device status flags">
+          <div className="section-title">Device flags</div>
+          <div className="flag-list">
+            {flags.map((s) => {
+              const v = latest?.values?.[s.key];
+              const on = v != null && v >= 0.5;
+              return (
+                <span key={s.key} className={`badge ${v == null ? '' : on ? 'critical' : 'good'}`}>
+                  {v == null ? '—' : on ? '✕' : '✓'} {s.label}
+                  {v != null && <span className="muted">{on ? ' · set' : ' · ok'}</span>}
+                </span>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       <div className="section-bar">
         <Segmented
@@ -80,8 +115,8 @@ export function SensorsTab({ machineId, name, live }: { machineId: number; name:
 
       {view === 'chart' ? (
         <div className="charts">
-          {SENSORS.map((s, i) => (
-            <SensorChart key={s.key} meta={s} limit={limits?.[s.key]} data={rows} color={SENSOR_COLORS[i]} />
+          {sensors.map((s) => (
+            <SensorChart key={s.key} meta={s} limit={sensorLimit(s)} data={rows} color={sensorColor(analog.indexOf(s) >= 0 ? analog.indexOf(s) : 7)} />
           ))}
         </div>
       ) : (
@@ -91,9 +126,10 @@ export function SensorsTab({ machineId, name, live }: { machineId: number; name:
               <thead>
                 <tr>
                   <th>Time</th>
-                  {SENSORS.map((s) => (
+                  {sensors.map((s) => (
                     <th key={s.key} className="num">
-                      {s.label} ({s.unit})
+                      {s.label}
+                      {s.unit && ` (${s.unit})`}
                     </th>
                   ))}
                   <th>Quality</th>
@@ -103,9 +139,9 @@ export function SensorsTab({ machineId, name, live }: { machineId: number; name:
                 {[...rows].reverse().slice(0, 500).map((r) => (
                   <tr key={r.ts}>
                     <td className="nowrap">{fmtDateTime.format(new Date(r.ts))}</td>
-                    {SENSORS.map((s) => (
+                    {sensors.map((s) => (
                       <td key={s.key} className="num">
-                        {r[s.key] == null ? '—' : (r[s.key] as number).toFixed(s.digits)}
+                        {fmt(r.values?.[s.key], s.digits)}
                       </td>
                     ))}
                     <td>{r.quality === 0 ? 'good' : r.quality === 1 ? 'uncertain' : 'bad'}</td>

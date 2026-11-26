@@ -4,12 +4,13 @@ import { RadialGauge } from '../../components/Gauges';
 import { HealthChart } from '../../components/HealthChart';
 import { MachineTwin } from '../../components/MachineTwin';
 import { Segmented } from '../../components/ui';
-import { RANGES, useEvents, useMachineAlerts, useMachineHealth, type Range } from '../../hooks/useData';
+import { RANGES, useEvents, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
 import type { useWebSocket } from '../../hooks/useWebSocket';
+import type { MachineConfig } from '../../types';
 import { formatDuration } from '../MachinePage';
 import { EventList } from './EventsTab';
 
-export function OverviewTab({ machineId, live }: { machineId: number; live: ReturnType<typeof useWebSocket> }) {
+export function OverviewTab({ machineId, live, config }: { machineId: number; live: ReturnType<typeof useWebSocket>; config: MachineConfig | null }) {
   const [range, setRange] = useState<Range>('live');
   const { points, latest: health } = useMachineHealth(machineId, range);
   const rangeMs = RANGES[range].ms;
@@ -20,9 +21,11 @@ export function OverviewTab({ machineId, live }: { machineId: number; live: Retu
   const scorerDown = status?.scorer === 'down';
   const now = latest ? Date.parse(latest.ts) : Date.now();
   const ttf = health?.ttfRealS;
+  const untrained = status?.modelStatus === 'untrained';
 
   return (
     <div className="stack-lg">
+      {untrained && <LearningBanner machineId={machineId} />}
       <section className="kpis" aria-label="Key figures">
         <div className="card kpi-card kpi-gauge">
           <RadialGauge value={scorerDown ? null : health?.healthPct} size={120} />
@@ -45,12 +48,14 @@ export function OverviewTab({ machineId, live }: { machineId: number; live: Retu
         <div className="card kpi-card">
           <div className="kpi-label">Time to failure</div>
           <div className="kpi-value kpi-ttf">{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
-          <div className="kpi-help">{ttf == null ? 'Shown while health is falling' : 'At real speed · estimate'}</div>
+          <div className="kpi-help">
+            {ttf != null ? 'At real speed · estimate' : config && !config.simulated ? 'Shown while health is falling (needs a trend)' : 'Shown while health is falling'}
+          </div>
         </div>
       </section>
 
       <section className="overview-grid">
-        <MachineTwin health={health} reading={latest} scorerDown={scorerDown} />
+        <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} untrained={status?.modelStatus === 'untrained'} />
         <HealthChart
             controls={
               <Segmented
@@ -65,6 +70,7 @@ export function OverviewTab({ machineId, live }: { machineId: number; live: Retu
             fromMs={now - rangeMs}
             toMs={now}
             showSeconds={range === 'live' || range === '30m'}
+            untrained={untrained}
             filename={`${status?.name ?? machineId}-health-${range}.csv`}
           />
       </section>
@@ -79,5 +85,31 @@ export function OverviewTab({ machineId, live }: { machineId: number; live: Retu
         <EventList events={events} compact />
       </section>
     </div>
+  );
+}
+
+/** Shown while a new machine has no model: how much normal data is collected, and where to train. */
+function LearningBanner({ machineId }: { machineId: number }) {
+  const { info } = useModelInfo(machineId);
+  const mins = info ? Math.floor(info.baseline.rows / 60) : 0;
+  const need = info?.baseline.minutes ?? 30;
+  const pct = info ? Math.min(100, (100 * info.baseline.rows) / Math.max(1, info.baseline.neededRows)) : 0;
+  const ready = info ? info.baseline.rows >= info.baseline.neededRows : false;
+  return (
+    <section className="card learning" aria-live="polite">
+      <div className="learning-text">
+        <div className="section-title">{ready ? 'Ready to train' : 'Learning normal behaviour'}</div>
+        <div className="small muted">
+          {mins} of {need} min of normal data collected. Health, risk and AI alerts start once the model is trained; plant-limit and
+          device-flag alerts already work.
+        </div>
+        <div className="wear-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+          <div className="wear-fill progress-fill" style={{ width: `${pct}%` }} />
+        </div>
+      </div>
+      <Link to={`/machines/${machineId}/settings`} className={`btn ${ready ? 'btn-primary' : 'btn-secondary'} btn-md`}>
+        {ready ? 'Train model' : 'Model settings'}
+      </Link>
+    </section>
   );
 }

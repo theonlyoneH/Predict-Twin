@@ -5,7 +5,7 @@ import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
 import { applyTheme, loadTheme, type ThemePref } from '../util';
-import { IconBack, IconBell, IconChevronDown, IconFleet, IconMonitor, IconMoon, IconSun, IconWifiOff } from './icons';
+import { IconBack, IconBell, IconChevronDown, IconFleet, IconMonitor, IconMoon, IconSettings, IconSun, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
 /** Status dot for a machine: band colour + shape-free label carried by aria/title. */
@@ -62,6 +62,10 @@ function Sidebar() {
             </span>
           )}
         </NavLink>
+        <NavLink to="/machines" end className="side-link">
+          <IconSettings />
+          <span className="side-label">Manage machines</span>
+        </NavLink>
         <div className="side-section side-label">Machines</div>
         {machines?.map((m) => (
           <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine">
@@ -92,6 +96,10 @@ function MobileNav() {
       <NavLink to="/alerts">
         <IconBell />
         <span>Alerts{open ? ` (${open})` : ''}</span>
+      </NavLink>
+      <NavLink to="/machines" end>
+        <IconSettings />
+        <span>Machines</span>
       </NavLink>
     </nav>
   );

@@ -2,10 +2,13 @@
 export interface LiveReading {
   machineId: number;
   ts: string;
-  temperature: number | null;
-  vibration: number | null;
-  current: number | null;
-  rpm: number | null;
+  /** Every sensor of the machine by key. */
+  values: Record<string, number | null>;
+  /** Pump sensors are also spread at the top level (Phase 2 shape). */
+  temperature?: number | null;
+  vibration?: number | null;
+  current?: number | null;
+  rpm?: number | null;
   quality: number;
   simMode: string | null;
   simWear: number | null;
@@ -19,6 +22,13 @@ export interface MachineStatus {
   available: boolean;
   connected: boolean;
   endpoint: string;
+  connectionKind: ConnectionKind | null;
+  connectionName: string | null;
+  profile: string;
+  simulated: boolean;
+  modelStatus: string;
+  modelVersion: string | null;
+  knobs: Record<string, unknown>;
   mode: string | null;
   speedFactor: number | null;
   wear: number | null;
@@ -79,15 +89,21 @@ export interface FleetMachine {
   latestHealth: HealthResult | null;
   activeAlerts: number;
   highestSeverity: AlertSeverity | null;
+  profile: string | null;
+  simulated: boolean;
+  connectionKind: ConnectionKind | null;
+  modelStatus: string;
+  sensors: SensorMeta[];
 }
 
 export type SensorKey = 'temperature' | 'vibration' | 'current' | 'rpm';
 
 export interface SensorMeta {
-  key: SensorKey;
+  key: string;
   label: string;
   unit: string;
   digits: number;
+  kind?: 'analog' | 'flag';
 }
 
 export const SENSORS: SensorMeta[] = [
@@ -141,4 +157,93 @@ export interface TimelineEvent {
   detail: Record<string, unknown> | null;
   severity?: AlertSeverity;
   alertId?: number;
+}
+
+// ---- configurable machines --------------------------------------------------------------
+
+export type ConnectionKind = 'opcua' | 'modbus' | 'iotcore';
+
+export interface Connection {
+  id: number;
+  name: string;
+  kind: ConnectionKind;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  address?: string;
+  machines?: number;
+}
+
+export interface SensorConfig {
+  key: string;
+  label: string;
+  unit: string;
+  digits: number;
+  kind: 'analog' | 'flag';
+  address: Record<string, unknown>;
+  modelFeature: boolean;
+  limitOp: '>' | '<' | null;
+  limitValue: number | null;
+  limitClear: number | null;
+  twinPart: string | null;
+  sort: number;
+}
+
+export interface MachineConfig {
+  id: number;
+  name: string;
+  location: string | null;
+  description: string | null;
+  profile: string;
+  twin: string;
+  enabled: boolean;
+  simulated: boolean;
+  opcPrefix: string | null;
+  connectionId: number | null;
+  sensors: SensorConfig[];
+  live?: MachineStatus | null;
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  description: string;
+  connectionKind: ConnectionKind | null;
+  twin: string;
+  simulatable: boolean;
+  addressHelp?: string;
+  defaultEndpoint?: string;
+  defaultPrefix?: string;
+  defaultConnection?: Record<string, unknown>;
+  model: { features: string[]; pretrained?: string; baselineMinutes?: number; baselineHelp?: string };
+  sensors: (Partial<SensorConfig> & { key: string; label: string; address: Record<string, unknown> })[];
+}
+
+export interface ModelInfo {
+  status: string;
+  version: string | null;
+  features: string[];
+  pretrained: string | null;
+  baseline: { rows: number; neededRows: number; minutes: number; since: string | null };
+  help: string | null;
+}
+
+export interface BrowseNode {
+  nodeId: string;
+  browseName: string;
+  displayName: string;
+  nodeClass: 'Object' | 'Variable' | 'Method' | 'Other';
+  dataType?: string;
+  value?: unknown;
+}
+
+/** Limit of a configured sensor in the shape the charts/cards use. */
+export function sensorLimit(s: SensorConfig): SensorLimit | undefined {
+  if (!s.limitOp || s.limitValue == null) return undefined;
+  return {
+    op: s.limitOp,
+    value: s.limitValue,
+    clear: s.limitClear ?? s.limitValue,
+    unit: s.unit,
+    note: s.kind === 'flag' ? 'set = alarm' : `limit ${s.limitOp} ${s.limitValue} ${s.unit}`.trim(),
+  };
 }

@@ -5,7 +5,9 @@ import { ConfirmProvider, EmptyState } from './components/ui';
 import { FleetProvider, useMachineNames } from './hooks/useData';
 import { AlertsPage } from './pages/AlertsPage';
 import { FleetPage } from './pages/FleetPage';
+import { MachineEditor } from './pages/MachineEditor';
 import { MachinePage } from './pages/MachinePage';
+import { MachinesPage } from './pages/MachinesPage';
 
 function Routed() {
   const names = useMachineNames();
@@ -14,6 +16,9 @@ function Routed() {
       <Shell>
         <Routes>
           <Route path="/" element={<FleetPage />} />
+          <Route path="/machines" element={<MachinesPage />} />
+          <Route path="/machines/new" element={<MachineEditor />} />
+          <Route path="/machines/:id/edit" element={<MachineEditor />} />
           <Route path="/machines/:id" element={<MachinePage />} />
           <Route path="/machines/:id/:tab" element={<MachinePage />} />
           <Route path="/alerts" element={<AlertsPage />} />

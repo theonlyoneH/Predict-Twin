@@ -6,9 +6,9 @@ import { IconBell, IconGrid, IconList, IconSearch } from '../components/icons';
 import { machineState, PageHeader, StatusDot } from '../components/Shell';
 import { EmptyState, Segmented, Skeleton } from '../components/ui';
 import { useAlerts, useFleet, type SparkPoint } from '../hooks/useData';
-import { SENSORS, type FleetMachine } from '../types';
+import type { FleetMachine } from '../types';
 import { timeAgo } from '../util';
-import { MODE_BADGE } from './MachinePage';
+import { MODE_BADGE, PROFILE_LABEL } from './MachinePage';
 
 type StatusFilter = 'all' | 'good' | 'warning' | 'critical' | 'offline';
 type Sort = 'health' | 'name' | 'alerts';
@@ -26,7 +26,8 @@ export function useNow(ms = 5000): number {
 
 /** One-line explanation of a machine's state. */
 export function reason(m: FleetMachine): string {
-  if (!m.available) return 'Not reachable on the OPC UA server';
+  if (!m.available) return 'Device not reachable';
+  if (m.modelStatus === 'untrained') return 'Learning normal behaviour: train the model in Settings';
   const h = m.latestHealth;
   if (!h || h.healthPct == null) return 'Waiting for the first health score';
   if (m.mode === 'failed') return 'Machine has failed: replace the part';
@@ -34,7 +35,7 @@ export function reason(m: FleetMachine): string {
   if (h.healthPct >= 95 && !h.earlyWarning) return 'Running normally';
   if (c) {
     const [key, share] = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-    const label = SENSORS.find((s) => s.key === key)?.label ?? key;
+    const label = key === 'temp_excess' ? 'Temperature above expected' : (m.sensors.find((s) => s.key === key)?.label ?? key);
     return `${label} is driving ${Math.round(share * 100)} % of the anomaly`;
   }
   return h.earlyWarning ? 'AI early warning: sensors drifting together' : 'Health below normal';
@@ -90,6 +91,10 @@ export function FleetPage() {
         title="Fleet"
         subtitle={machines ? `${machines.length} machines · scored live every 5 s` : 'Loading machines…'}
         actions={
+          <div className="bar-actions">
+          <Link to="/machines/new" className="btn btn-secondary btn-md">
+            + Add machine
+          </Link>
           <Segmented
             label="View"
             value={view}
@@ -99,6 +104,7 @@ export function FleetPage() {
               { value: 'table', label: <IconList />, title: 'Table view' },
             ]}
           />
+          </div>
         }
       />
 
@@ -203,7 +209,9 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
       <div className="fleet-card-head">
         <div>
           <div className="fleet-name">{m.name}</div>
-          <div className="muted small">{m.location ?? '—'}</div>
+          <div className="muted small">
+            {[m.location, PROFILE_LABEL[m.profile ?? ''] ?? m.profile].filter(Boolean).join(' · ') || '—'}
+          </div>
         </div>
         <div className="badges">
           {!m.available ? (
@@ -223,7 +231,7 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
         </div>
       </div>
       <div className="fleet-card-body">
-        <RadialGauge value={m.available ? h?.healthPct : null} size={100} />
+        <RadialGauge value={m.available && m.modelStatus !== 'untrained' ? h?.healthPct : null} size={100} label={m.modelStatus === 'untrained' ? 'Learning' : 'Health'} />
         <dl className="fleet-kpis">
           <div>
             <dt>Failure risk</dt>

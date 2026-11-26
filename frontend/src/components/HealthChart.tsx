@@ -15,6 +15,8 @@ interface Props {
   filename?: string;
   /** Extra controls in the header (e.g. the range selector). */
   controls?: React.ReactNode;
+  /** Machine has no model yet: explain instead of "is the scorer running?". */
+  untrained?: boolean;
 }
 
 const SHORT: Record<string, string> = {
@@ -36,7 +38,7 @@ export const ruleLabel = (id: string) => SHORT[id] ?? id;
  * bands and a vertical marker per alert: AI alerts solid, plant-limit alerts dashed.
  * The main review visual: the AI marker lands well before the threshold markers.
  */
-export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filename = 'health.csv', controls }: Props) {
+export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filename = 'health.csv', controls, untrained = false }: Props) {
   const [view, setView] = useState<'chart' | 'table'>('chart');
   const data = points.map((p) => ({ t: Date.parse(p.ts), health: p.health, risk: p.risk }));
   const fmt = new Intl.DateTimeFormat(undefined, showSeconds ? { hour: '2-digit', minute: '2-digit', second: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
@@ -102,7 +104,11 @@ export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filenam
             </table>
           </div>
         ) : data.length === 0 ? (
-          <div className="empty muted">No health scores in this range yet. Is the scoring service running?</div>
+          <div className="empty muted">
+            {untrained
+              ? 'No health scores yet: this machine has no model. It is collecting normal data; train the model in Settings.'
+              : 'No health scores in this range yet. Is the scoring service running?'}
+          </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={data} margin={{ top: 28, right: 16, bottom: 0, left: 0 }}>

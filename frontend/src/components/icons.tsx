@@ -158,3 +158,22 @@ export const IconMenu = (p: P) => (
     <path d="M4 6h16M4 12h16M4 18h16" />
   </Svg>
 );
+
+export const IconChip = (p: P) => (
+  <Svg {...p}>
+    <rect x="6" y="6" width="12" height="12" rx="2" />
+    <rect x="9.5" y="9.5" width="5" height="5" rx="1" />
+    <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+  </Svg>
+);
+export const IconSensor = (p: P) => (
+  <Svg {...p}>
+    <rect x="9" y="3" width="6" height="13" rx="3" />
+    <path d="M12 16v5M5 8a8 8 0 0 0 0 6M19 8a8 8 0 0 1 0 6" />
+  </Svg>
+);
+export const IconPlus = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 5v14M5 12h14" />
+  </Svg>
+);

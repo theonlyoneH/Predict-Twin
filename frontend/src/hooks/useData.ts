@@ -1,7 +1,7 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { onOpenChange, subscribe } from '../live';
-import type { Alert, AlertStatus, FleetMachine, HealthResult, LimitsConfig, TimelineEvent } from '../types';
+import type { Alert, AlertStatus, Connection, FleetMachine, HealthResult, LimitsConfig, MachineConfig, ModelInfo, Profile, TimelineEvent } from '../types';
 import { mergeByTs } from './useWebSocket';
 
 // ---- limits (one fetch per page load) ---------------------------------------------
@@ -281,4 +281,57 @@ export function useMachineAlerts(machineId: number, fromMs: number) {
     };
   }, [machineId, fromMs]);
   return alerts;
+}
+
+// ---- configurable machines ------------------------------------------------------------------
+
+/** A machine's configuration (sensors, connection, profile). Reloads when its status changes. */
+export function useMachineConfig(machineId: number) {
+  const [config, setConfig] = useState<MachineConfig | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reload = useCallback(() => {
+    api
+      .machineConfig(machineId)
+      .then((c) => {
+        setConfig(c);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [machineId]);
+  useEffect(() => {
+    setConfig(null);
+    reload();
+  }, [reload]);
+  return { config, error, reload };
+}
+
+export function useProfiles() {
+  const [profiles, setProfiles] = useState<Profile[] | null>(null);
+  useEffect(() => {
+    api.profiles().then(setProfiles).catch(() => setProfiles([]));
+  }, []);
+  return profiles;
+}
+
+export function useConnections() {
+  const [connections, setConnections] = useState<Connection[] | null>(null);
+  const reload = useCallback(() => {
+    api.connections().then(setConnections).catch(() => setConnections([]));
+  }, []);
+  useEffect(reload, [reload]);
+  return { connections, reload };
+}
+
+/** Model / learning status of a machine; polls every 10 s while it is still learning. */
+export function useModelInfo(machineId: number) {
+  const [info, setInfo] = useState<ModelInfo | null>(null);
+  const reload = useCallback(() => {
+    api.model(machineId).then(setInfo).catch(() => undefined);
+  }, [machineId]);
+  useEffect(() => {
+    reload();
+    const t = window.setInterval(reload, 10_000);
+    return () => window.clearInterval(t);
+  }, [reload]);
+  return { info, reload };
 }

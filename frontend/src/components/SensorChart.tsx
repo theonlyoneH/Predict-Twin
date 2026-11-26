@@ -62,8 +62,8 @@ export function SensorChart({ meta, limit, data, color }: Props) {
               formatter={(v: number) => [`${v.toFixed(meta.digits)} ${meta.unit}`, meta.label]}
             />
             <Line
-              type="monotone"
-              dataKey={meta.key}
+              type={meta.kind === 'flag' ? 'stepAfter' : 'monotone'}
+              dataKey={(r: LiveReading) => r.values?.[meta.key] ?? null}
               stroke={color}
               strokeWidth={2}
               strokeLinejoin="round"
