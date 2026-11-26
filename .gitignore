@@ -9,3 +9,4 @@ __pycache__/
 ml/data/*.csv
 ml/data/collect_*.json
 *.log
+simulator/machines.added.json

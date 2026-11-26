@@ -1,0 +1,21 @@
+{
+  "name": "predict-twin-pi-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OPC UA agent that publishes a Raspberry Pi's own health (temperature, load, clock, throttling, under-voltage) for Predict-Twin",
+  "scripts": {
+    "start": "tsx src/agent.ts",
+    "simulate": "tsx src/agent.ts --simulate --port 4842",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "node-opcua": "^2.150.0",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.0.0"
+  }
+}

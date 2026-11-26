@@ -15,7 +15,7 @@
  * One tick loop updates every machine; each machine's four sensors share one
  * source timestamp per tick, so a client can merge them into one row per second.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DataType,
@@ -29,11 +29,13 @@ import {
   makeEUInformation,
   standardUnits,
 } from 'node-opcua';
-import { DEMO_SPEED_FACTOR, MachineSim, Tick, isMode, parseMachines } from './degradation';
+import { DEMO_SPEED_FACTOR, MachineConfig, MachineSim, Tick, isMode, parseMachines } from './degradation';
 
 const PORT = Number(process.env.OPCUA_PORT ?? 4840);
 const TICK_MS = Number(process.env.TICK_MS ?? 1000);
 const MACHINES_FILE = resolve(process.env.MACHINES_FILE ?? resolve(__dirname, '..', 'machines.json'));
+/** Machines added at runtime via Simulator.AddMachine (kept across restarts, not in git). */
+const ADDED_FILE = resolve(process.env.ADDED_MACHINES_FILE ?? resolve(__dirname, '..', 'machines.added.json'));
 
 type SensorKey = keyof Omit<Tick, 'wear' | 'mode'>;
 
@@ -156,7 +158,8 @@ function publish(m: Exposed, now: Date): void {
 }
 
 async function main(): Promise<void> {
-  const configs = parseMachines(JSON.parse(readFileSync(MACHINES_FILE, 'utf8')));
+  const added: MachineConfig[] = existsSync(ADDED_FILE) ? JSON.parse(readFileSync(ADDED_FILE, 'utf8')) : [];
+  const configs = parseMachines([...JSON.parse(readFileSync(MACHINES_FILE, 'utf8')), ...added]);
   const speedFactor = process.env.SPEED_FACTOR ? Number(process.env.SPEED_FACTOR) : undefined;
   const sims = configs.map((c) => new MachineSim(c, { speedFactor }));
 
@@ -170,6 +173,46 @@ async function main(): Promise<void> {
   const addressSpace = server.engine.addressSpace!;
   const ns = addressSpace.getOwnNamespace();
   const machines = sims.map((sim) => addMachine(ns, addressSpace.rootFolder.objects, sim));
+
+  // Simulator.AddMachine(name, wearRateMultiplier): new simulated pump with the full node set, live.
+  const simObj = ns.addObject({
+    organizedBy: addressSpace.rootFolder.objects,
+    browseName: 'Simulator',
+    nodeId: 's=Simulator',
+    description: 'Simulator management',
+  });
+  const addMethod = ns.addMethod(simObj, {
+    browseName: 'AddMachine',
+    nodeId: 's=Simulator.AddMachine',
+    description: 'Add a simulated pump: name (e.g. M4), wear rate multiplier (1 = ~5 min to failure at demo speed)',
+    inputArguments: [
+      { name: 'name', dataType: DataType.String },
+      { name: 'wearRateMultiplier', dataType: DataType.Double },
+    ],
+    outputArguments: [],
+  });
+  addMethod.bindMethod((args, _ctx, callback) => {
+    try {
+      const name = String(args[0].value ?? '');
+      const rate = Number(args[1].value) > 0 ? Number(args[1].value) : 1;
+      if (machines.some((m) => m.sim.name === name)) {
+        callback(null, { statusCode: StatusCodes.Good, outputArguments: [] }); // idempotent
+        return;
+      }
+      const cfg = parseMachines([{ name, seed: Math.floor(Math.random() * 1e6), wearRateMultiplier: rate }])[0];
+      const sim = new MachineSim(cfg, { speedFactor });
+      const m = addMachine(ns, addressSpace.rootFolder.objects, sim);
+      publish(m, new Date());
+      machines.push(m);
+      added.push(cfg);
+      writeFileSync(ADDED_FILE, JSON.stringify(added, null, 2));
+      console.log(`[sim] added machine ${name} (wear rate ${rate}x)`);
+      callback(null, { statusCode: StatusCodes.Good, outputArguments: [] });
+    } catch (e) {
+      console.error('[sim] AddMachine failed:', (e as Error).message);
+      callback(null, { statusCode: StatusCodes.BadInvalidArgument, outputArguments: [] });
+    }
+  });
 
   let ticks = 0;
   const start = new Date();
