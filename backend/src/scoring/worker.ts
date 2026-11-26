@@ -200,7 +200,6 @@ export class ScoringWorker {
     if (s === this.state) return;
     this.state = s;
     this.stateSince = this.now();
-    if (s === 'up') this.log('[scoring] scorer up');
     this.opts.onScorerState(s);
   }
 
