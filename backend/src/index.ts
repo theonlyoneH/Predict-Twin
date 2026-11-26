@@ -2,11 +2,14 @@ import http from 'node:http';
 import cors from 'cors';
 import express from 'express';
 import { Op } from 'sequelize';
+import { LIMITS } from './alerts/rules';
+import { AlertService } from './alerts/service';
 import { config } from './config';
 import { migrate } from './db/migrate';
 import { Ingestor } from './ingest';
 import { enabledMachines, initDb, SensorReading, sequelize } from './models';
 import { OpcFleetClient } from './opcClient';
+import { alertsRouter, extendWithAlerts } from './routes/alerts';
 import { fleetRouter } from './routes/fleet';
 import { extendWithHealth } from './routes/health';
 import { errorHandler, machinesRouter, toLive } from './routes/machines';
@@ -38,10 +41,18 @@ async function main(): Promise<void> {
       fleet.allStatuses().map((s) => ({ id: s.machineId, name: s.name, available: s.available && s.connected, speedFactor: s.speedFactor })),
     store: insertHealth,
     onHealth: (h: HealthResult) => hub.broadcast({ type: 'health', ...h }),
+    onStored: (rows: HealthResult[]) => rows.forEach((h) => alerts.onHealth(h)),
     onScorerState: (s) => {
       console.log(`[scoring] scorer ${s}`);
       fleet.setScorerState(s);
     },
+  });
+
+  const alerts = new AlertService({
+    broadcast: (msg) => hub.broadcast(msg),
+    statuses: () => fleet.allStatuses(),
+    scorerState: () => worker.getState(),
+    webhookUrl: config.alertWebhookUrl,
   });
 
   // Resume scoring right after a restart: seed each buffer with recent readings from the DB.
@@ -66,7 +77,17 @@ async function main(): Promise<void> {
       wsClients: hub.clientCount(),
     });
   });
-  app.use('/api/machines', machinesRouter(fleet, { extend: extendWithHealth }));
+  app.get('/api/config/limits', (_req, res) => res.json(LIMITS));
+  app.use('/api/alerts', alertsRouter(alerts));
+  app.use(
+    '/api/machines',
+    machinesRouter(fleet, {
+      extend: (router) => {
+        extendWithHealth(router);
+        extendWithAlerts(alerts)(router);
+      },
+    }),
+  );
   app.use(
     '/api/fleet',
     fleetRouter(
@@ -82,7 +103,7 @@ async function main(): Promise<void> {
           for (const [id, h] of await latestHealth(missing)) out.set(id, h);
           return out;
         },
-        alertSummary: async () => new Map(),
+        alertSummary: (ids) => alerts.summary(ids),
       },
       liveLatest,
     ),
@@ -98,6 +119,7 @@ async function main(): Promise<void> {
     liveLatest.set(r.machineId, r);
     ingestor.push(r);
     worker.push(r);
+    alerts.onReading(r);
     hub.broadcast({ type: 'reading', machineId: r.machineId, data: r });
   });
   fleet.on('status', (s) => {
@@ -107,9 +129,11 @@ async function main(): Promise<void> {
   fleet.on('reset', (machineId: number) => {
     console.log(`[opc] machine ${machineId} reset: scoring history cleared`);
     worker.reset(machineId);
+    alerts.onReset(machineId).catch((err) => console.error('[alerts] reset failed', err));
   });
 
   ingestor.start();
+  await alerts.start();
   worker.start();
   await new Promise<void>((resolve) => server.listen(config.port, resolve));
   console.log(`[api] listening on http://localhost:${config.port}  (WebSocket at ws://localhost:${config.port}/ws)`);
@@ -121,6 +145,8 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     console.log('[api] shutting down');
     worker.stop();
+    alerts.stop();
+    await alerts.flush();
     await ingestor.stop();
     await fleet.stop().catch(() => undefined);
     await hub.close();
