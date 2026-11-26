@@ -1,0 +1,23 @@
+services:
+  db:
+    # Swap for timescale/timescaledb:latest-pg16 if you want hypertables later.
+    image: postgres:16-alpine
+    container_name: predict-twin-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: predict
+      POSTGRES_PASSWORD: predict
+      POSTGRES_DB: predict_twin
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U predict -d predict_twin"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
