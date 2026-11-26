@@ -1,5 +1,5 @@
--- Predict-Twin schema. Runs automatically on first `docker compose up`.
--- The backend's Sequelize models mirror this (and will create it if missing).
+-- First-boot schema for docker compose. Identical to db/migrations/001_init.sql;
+-- the backend's migration runner applies 001 (no-op here) and every later migration.
 
 CREATE TABLE IF NOT EXISTS machines (
   id          SERIAL PRIMARY KEY,
@@ -44,3 +44,6 @@ CREATE INDEX IF NOT EXISTS health_scores_machine_ts_idx
 INSERT INTO machines (name, location)
 VALUES ('M1', 'Simulated line - Bay 1')
 ON CONFLICT (name) DO NOTHING;
+
+-- Databases created before sim_wear was added.
+ALTER TABLE sensor_readings ADD COLUMN IF NOT EXISTS sim_wear REAL;
