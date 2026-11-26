@@ -1,0 +1,15 @@
+{
+  "name": "predict-twin",
+  "private": true,
+  "description": "Predictive-maintenance digital twin: dev runner for simulator, backend, scorer and frontend",
+  "scripts": {
+    "db": "docker compose up -d",
+    "dev": "concurrently -k -n sim,api,ml,web -c cyan,green,magenta,yellow \"npm --prefix simulator run dev\" \"npm --prefix backend run dev\" \"npm run scorer\" \"npm --prefix frontend run dev\"",
+    "scorer": "node scripts/py.mjs -m uvicorn service.app:app --port 8000",
+    "test": "npm --prefix simulator test && npm --prefix backend test && node scripts/py.mjs -m pytest -q",
+    "smoke": "npm --prefix backend exec -- tsx ../scripts/smoke.ts"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
+  }
+}
