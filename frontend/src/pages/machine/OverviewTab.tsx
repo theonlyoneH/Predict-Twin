@@ -54,26 +54,25 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
         </div>
       </section>
 
-      <section className="overview-grid">
-        <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} untrained={status?.modelStatus === 'untrained'} />
-        <HealthChart
-            controls={
-              <Segmented
-                label="Time range"
-                value={range}
-                onChange={setRange}
-                options={(Object.keys(RANGES) as Range[]).map((r) => ({ value: r, label: r === 'live' ? 'Live' : RANGES[r].label }))}
-              />
-            }
-            points={points}
-            alerts={markers}
-            fromMs={now - rangeMs}
-            toMs={now}
-            showSeconds={range === 'live' || range === '30m'}
-            untrained={untrained}
-            filename={`${status?.name ?? machineId}-health-${range}.csv`}
+      <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} status={status} untrained={untrained} />
+
+      <HealthChart
+        controls={
+          <Segmented
+            label="Time range"
+            value={range}
+            onChange={setRange}
+            options={(Object.keys(RANGES) as Range[]).map((r) => ({ value: r, label: r === 'live' ? 'Live' : RANGES[r].label }))}
           />
-      </section>
+        }
+        points={points}
+        alerts={markers}
+        fromMs={now - rangeMs}
+        toMs={now}
+        showSeconds={range === 'live' || range === '30m'}
+        untrained={untrained}
+        filename={`${status?.name ?? machineId}-health-${range}.csv`}
+      />
 
       <section className="card">
         <div className="section-bar">

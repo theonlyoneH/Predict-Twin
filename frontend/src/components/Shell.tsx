@@ -4,8 +4,8 @@ import { useAlerts, useFleet } from '../hooks/useData';
 import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
-import { applyTheme, loadTheme, type ThemePref } from '../util';
-import { IconBack, IconBell, IconChevronDown, IconFleet, IconMonitor, IconMoon, IconSettings, IconSun, IconWifiOff } from './icons';
+import { applyTheme, effectiveTheme } from '../util';
+import { IconBack, IconBell, IconChevronDown, IconFleet, IconMoon, IconSettings, IconSun, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
 /** Status dot for a machine: band colour + shape-free label carried by aria/title. */
@@ -21,17 +21,43 @@ export function StatusDot({ m }: { m: FleetMachine }) {
   return <span className={`dot dot-${s.cls}`} title={s.label} aria-label={s.label} role="img" />;
 }
 
-function ThemeToggle() {
-  const [pref, setPref] = useState<ThemePref>(loadTheme);
-  useEffect(() => applyTheme(pref), [pref]);
-  const next: Record<ThemePref, ThemePref> = { system: 'light', light: 'dark', dark: 'system' };
-  const icon = pref === 'light' ? <IconSun /> : pref === 'dark' ? <IconMoon /> : <IconMonitor />;
-  const label = pref === 'system' ? 'Theme: system' : `Theme: ${pref}`;
+/** Shared light/dark state: every switch on screen stays in sync, and the choice is remembered. */
+const themeListeners = new Set<(t: 'light' | 'dark') => void>();
+function useTheme(): ['light' | 'dark', (t: 'light' | 'dark') => void] {
+  const [theme, setLocal] = useState<'light' | 'dark'>(effectiveTheme);
+  useEffect(() => {
+    themeListeners.add(setLocal);
+    return () => {
+      themeListeners.delete(setLocal);
+    };
+  }, []);
+  const set = (t: 'light' | 'dark') => {
+    applyTheme(t);
+    themeListeners.forEach((fn) => fn(t));
+  };
+  return [theme, set];
+}
+
+/** Two-way light/dark switch: full control in the wide sidebar, a single icon button when space is tight. */
+function ThemeSwitch({ compact = false }: { compact?: boolean }) {
+  const [theme, setTheme] = useTheme();
+  const other = theme === 'dark' ? 'light' : 'dark';
+  if (compact) {
+    return (
+      <button className="theme-icon-btn" onClick={() => setTheme(other)} aria-label={`Switch to ${other} mode`} title={`Switch to ${other} mode`}>
+        {theme === 'dark' ? <IconSun /> : <IconMoon />}
+      </button>
+    );
+  }
   return (
-    <button className="side-btn" onClick={() => setPref(next[pref])} title={`${label} (click to change)`} aria-label={`${label}, click to change`}>
-      {icon}
-      <span className="side-label">{pref === 'system' ? 'System theme' : pref === 'light' ? 'Light theme' : 'Dark theme'}</span>
-    </button>
+    <div className="theme-switch" role="radiogroup" aria-label="Colour mode">
+      {(['light', 'dark'] as const).map((t) => (
+        <button key={t} role="radio" aria-checked={theme === t} className={theme === t ? 'is-on' : ''} onClick={() => setTheme(t)}>
+          {t === 'light' ? <IconSun size={16} /> : <IconMoon size={16} />}
+          <span>{t === 'light' ? 'Light' : 'Dark'}</span>
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -44,9 +70,14 @@ function Sidebar() {
     <aside className="sidebar" aria-label="Main navigation">
       <Link to="/" className="brand">
         <span className="brand-mark" aria-hidden>
-          PT
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 13h4l2.5-6 4 11 2.5-5H21" />
+          </svg>
         </span>
-        <span className="side-label">Predict-Twin</span>
+        <span className="brand-text side-label">
+          <span className="brand-name">Predict-Twin</span>
+          <span className="brand-sub">Machine health</span>
+        </span>
       </Link>
       <nav className="side-nav">
         <NavLink to="/" end className="side-link">
@@ -78,7 +109,12 @@ function Sidebar() {
         ))}
       </nav>
       <div className="side-foot">
-        <ThemeToggle />
+        <div className="side-label">
+          <ThemeSwitch />
+        </div>
+        <div className="side-compact-only">
+          <ThemeSwitch compact />
+        </div>
       </div>
     </aside>
   );
@@ -101,7 +137,19 @@ function MobileNav() {
         <IconSettings />
         <span>Machines</span>
       </NavLink>
+      <MobileThemeButton />
     </nav>
+  );
+}
+
+function MobileThemeButton() {
+  const [theme, setTheme] = useTheme();
+  const other = theme === 'dark' ? 'light' : 'dark';
+  return (
+    <button onClick={() => setTheme(other)} aria-label={`Switch to ${other} mode`}>
+      {theme === 'dark' ? <IconSun /> : <IconMoon />}
+      <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+    </button>
   );
 }
 

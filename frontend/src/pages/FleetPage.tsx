@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEVERITY } from '../components/Alerts';
-import { RadialGauge, Sparkline } from '../components/Gauges';
+import { HealthReadout, Sparkline } from '../components/Gauges';
 import { IconBell, IconGrid, IconList, IconSearch } from '../components/icons';
 import { machineState, PageHeader, StatusDot } from '../components/Shell';
 import { EmptyState, Segmented, Skeleton } from '../components/ui';
 import { useAlerts, useFleet, type SparkPoint } from '../hooks/useData';
 import type { FleetMachine } from '../types';
 import { timeAgo } from '../util';
+import { buildParts, HAS_3D, twinKind } from '../components/twin3d/parts';
+
+const Twin3D = lazy(() => import('../components/twin3d/Twin3D'));
 import { MODE_BADGE, PROFILE_LABEL } from './MachinePage';
 
 type StatusFilter = 'all' | 'good' | 'warning' | 'critical' | 'offline';
@@ -110,29 +113,38 @@ export function FleetPage() {
 
       {error && <div className="banner banner-error">✕ Could not load the fleet: {error}</div>}
 
-      <section className="summary" aria-label="Fleet summary">
-        {tiles.map((t) => (
-          <button
-            key={t.key}
-            className={`summary-tile tile-${t.key} ${status === t.key ? 'is-on' : ''}`}
-            aria-pressed={status === t.key}
-            onClick={() => set('status', status === t.key ? 'all' : t.key, 'all')}
-          >
-            <span className="summary-label">
-              <span className={`dot dot-${t.key}`} aria-hidden /> {t.label}
+      <section className="plant" aria-label="Fleet summary">
+        <div className="plant-strip" aria-hidden>
+          {machines &&
+            tiles
+              .filter((t) => t.value > 0)
+              .map((t) => <span key={t.key} className={`plant-seg seg-${t.key}`} style={{ flexGrow: t.value }} />)}
+        </div>
+        <div className="plant-row">
+          {tiles.map((t) => (
+            <button
+              key={t.key}
+              className={`plant-stat stat-${t.key} ${status === t.key ? 'is-on' : ''}`}
+              aria-pressed={status === t.key}
+              onClick={() => set('status', status === t.key ? 'all' : t.key, 'all')}
+              title={status === t.key ? 'Show all machines' : `Show only ${t.label.toLowerCase()} machines`}
+            >
+              <span className="plant-num">{machines ? t.value : '–'}</span>
+              <span className="plant-label">
+                <span className={`dot dot-${t.key}`} aria-hidden /> {t.label}
+              </span>
+            </button>
+          ))}
+          <Link to="/alerts" className={`plant-stat plant-alerts ${criticalAlerts ? 'has-critical' : openAlerts ? 'has-open' : ''}`}>
+            <span className="plant-num">{openAlerts}</span>
+            <span className="plant-label">
+              <IconBell size={14} />
+              <span>
+                Open alerts{criticalAlerts > 0 && <strong>, {criticalAlerts} critical</strong>}
+              </span>
             </span>
-            <span className="summary-value">{machines ? t.value : '–'}</span>
-          </button>
-        ))}
-        <Link to="/alerts" className={`summary-tile tile-alerts ${criticalAlerts ? 'has-critical' : ''}`}>
-          <span className="summary-label">
-            <IconBell size={14} /> Open alerts
-          </span>
-          <span className="summary-value">
-            {openAlerts}
-            {criticalAlerts > 0 && <span className="summary-sub"> · {criticalAlerts} critical</span>}
-          </span>
-        </Link>
+          </Link>
+        </div>
       </section>
 
       <div className="toolbar">
@@ -217,7 +229,8 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
           {!m.available ? (
             <span className="badge">Offline</span>
           ) : (
-            badge && (
+            badge &&
+            m.mode !== 'normal' && (
               <span className={`badge ${badge.cls}`}>
                 {badge.icon} {badge.label}
               </span>
@@ -230,8 +243,13 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
           )}
         </div>
       </div>
+      <FleetThumb m={m} />
       <div className="fleet-card-body">
-        <RadialGauge value={m.available && m.modelStatus !== 'untrained' ? h?.healthPct : null} size={100} label={m.modelStatus === 'untrained' ? 'Learning' : 'Health'} />
+        <HealthReadout
+          value={m.available && m.modelStatus !== 'untrained' ? h?.healthPct : null}
+          label="Health"
+          note={!m.available ? 'No signal' : m.modelStatus === 'untrained' ? 'Learning' : 'Waiting'}
+        />
         <dl className="fleet-kpis">
           <div>
             <dt>Failure risk</dt>
@@ -241,8 +259,8 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
             </dd>
           </div>
           <div>
-            <dt>AI early warning</dt>
-            <dd className="kpi-small">{h?.earlyWarning == null ? '—' : h.earlyWarning ? '▲ Active' : '✓ None'}</dd>
+            <dt>Early warning</dt>
+            <dd className={`kpi-small ${h?.earlyWarning ? 'is-active' : ''}`}>{h?.earlyWarning == null || !m.available ? '—' : h.earlyWarning ? '▲ Active' : 'None'}</dd>
           </div>
         </dl>
       </div>
@@ -302,6 +320,24 @@ function FleetTable({ machines, now, onOpen }: { machines: FleetMachine[]; now: 
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+/** Small turning 3D model of the machine, tinted by part state. */
+function FleetThumb({ m }: { m: FleetMachine }) {
+  const spec = m.twinSpec ?? null;
+  const twin = twinKind(m.twin, spec);
+  const values = m.latestReading?.values ?? {};
+  const h = m.latestHealth;
+  const scored = m.available && m.modelStatus !== 'untrained' && !!h;
+  const parts = useMemo(() => buildParts({ twin, sensors: m.sensors, values, health: h, scored, spec }), [twin, m.sensors, values, h, scored, spec]);
+  if (!HAS_3D(twin)) return null;
+  return (
+    <div className={`fleet-thumb ${m.available ? '' : 'is-offline'}`} aria-hidden>
+      <Suspense fallback={null}>
+        <Twin3D twin={twin} parts={parts} values={values} compact machineId={m.id} spec={spec} />
+      </Suspense>
     </div>
   );
 }

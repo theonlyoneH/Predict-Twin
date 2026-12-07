@@ -94,6 +94,8 @@ export interface FleetMachine {
   connectionKind: ConnectionKind | null;
   modelStatus: string;
   sensors: SensorMeta[];
+  twin: string;
+  twinSpec: TwinSpec | null;
 }
 
 export type SensorKey = 'temperature' | 'vibration' | 'current' | 'rpm';
@@ -104,6 +106,8 @@ export interface SensorMeta {
   unit: string;
   digits: number;
   kind?: 'analog' | 'flag';
+  limitOp?: '>' | '<' | null;
+  limitValue?: number | null;
 }
 
 export const SENSORS: SensorMeta[] = [
@@ -195,6 +199,7 @@ export interface MachineConfig {
   description: string | null;
   profile: string;
   twin: string;
+  twinSpec: TwinSpec | null;
   enabled: boolean;
   simulated: boolean;
   opcPrefix: string | null;
@@ -246,4 +251,44 @@ export function sensorLimit(s: SensorConfig): SensorLimit | undefined {
     unit: s.unit,
     note: s.kind === 'flag' ? 'set = alarm' : `limit ${s.limitOp} ${s.limitValue} ${s.unit}`.trim(),
   };
+}
+
+// ---- generated digital twins (backend/src/twin) ----
+
+export type TwinPartKind = 'thermal' | 'rotating' | 'electrical' | 'fluid' | 'controller' | 'measurement' | 'environment' | 'generic';
+
+export interface TwinPartSpec {
+  id: string;
+  name: string;
+  kind: TwinPartKind;
+  what: string;
+  sensors: string[];
+  anchor?: [number, number, number] | null;
+  nodes?: string[];
+}
+
+export interface TwinSpec {
+  version: 1;
+  parts_mode: 'auto' | 'custom';
+  parts: TwinPartSpec[];
+  model: { file: string; source: string; label: string; bytes: number; createdAt: string } | null;
+  updatedAt: string;
+}
+
+export interface TwinJob {
+  state: 'running' | 'done' | 'failed';
+  generator: string;
+  label: string;
+  progress: number;
+  message: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface TwinInfo {
+  twin: string;
+  builtin: string | null;
+  spec: TwinSpec | null;
+  job: TwinJob | null;
+  generators: { meshy: boolean; local: { gpu: string | null; busy: boolean; inputs: string[] } | null };
 }

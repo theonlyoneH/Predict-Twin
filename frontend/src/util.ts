@@ -24,6 +24,13 @@ export function applyTheme(t: ThemePref): void {
   }
 }
 
+/** The theme actually shown: the stored choice, else what the OS prefers. */
+export function effectiveTheme(): 'light' | 'dark' {
+  const t = loadTheme();
+  if (t !== 'system') return t;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 /** Download rows as a CSV file. Values are quoted when needed. */
 export function downloadCsv(filename: string, columns: { key: string; label: string }[], rows: Record<string, unknown>[]): void {
   const esc = (v: unknown) => {

@@ -8,6 +8,8 @@ import type { useWebSocket } from '../../hooks/useWebSocket';
 import type { MachineConfig } from '../../types';
 import { timeAgo } from '../../util';
 import { MODE_BADGE, PROFILE_LABEL } from '../MachinePage';
+import { SimSwitches } from '../../components/SimSwitches';
+import { TwinBuilder } from '../../components/TwinBuilder';
 
 const SECONDS_TO_FAILURE_AT_1X = 180 * 24 * 3600;
 const SPEEDS = [
@@ -142,6 +144,14 @@ export function SettingsTab({
 
       <ModelCard machineId={machineId} name={config.name} />
 
+      <TwinBuilder
+        config={config}
+        onChanged={() => {
+          reloadConfig();
+          reloadFleet();
+        }}
+      />
+
       <section className="card span-2">
         <div className="section-bar">
           <h2 className="section-title">Sensors &amp; limits</h2>
@@ -182,6 +192,11 @@ export function SettingsTab({
 
       {config.simulated && config.profile === 'pump' && <PumpSimControls machineId={machineId} name={config.name} live={live} />}
       {config.simulated && config.profile === 'raspberry-pi-4b' && <PiSimControls machineId={machineId} live={live} />}
+      {config.simulated && (config.profile === 'pcb-sensor' || config.profile === 'laser-distance') && (
+        <section className="card sim-card">
+          <SimSwitches machineId={machineId} profile={config.profile} status={live.status} />
+        </section>
+      )}
     </div>
   );
 }

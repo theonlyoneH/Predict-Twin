@@ -14,10 +14,10 @@ export const SENSOR_COLORS = ['var(--series-1)', 'var(--series-2)', 'var(--serie
 export const sensorColor = (i: number) => `var(--series-${(i % 8) + 1})`;
 
 export const PROFILE_LABEL: Record<string, string> = {
-  pump: 'Pump',
+  pump: 'Electric motor',
   'raspberry-pi-4b': 'Raspberry Pi 4B',
-  'ifm-al1342': 'ifm AL1342 (Modbus TCP)',
-  'ifm-iotcore': 'ifm IO-Link master (IoT Core)',
+  'pcb-sensor': 'Sensor PCB',
+  'laser-distance': 'Laser distance sensor',
   custom: 'Custom machine',
 };
 

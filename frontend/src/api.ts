@@ -1,4 +1,4 @@
-import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, MachineConfig, ModelInfo, Profile, TimelineEvent } from './types';
+import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, MachineConfig, ModelInfo, Profile, TimelineEvent, TwinInfo, TwinPartSpec } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -69,5 +69,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  // generated digital twins
+  twin: (id: number) => request<TwinInfo>(`/machines/${id}/twin`),
+  saveTwinParts: (id: number, parts: TwinPartSpec[]) => request<TwinInfo>(`/machines/${id}/twin`, { method: 'PUT', body: JSON.stringify({ parts }) }),
+  twinAuto: (id: number) => request<TwinInfo>(`/machines/${id}/twin/auto`, { method: 'POST' }),
+  twinUse: (id: number, twin: 'generated' | 'builtin') => request<TwinInfo>(`/machines/${id}/twin/use`, { method: 'POST', body: JSON.stringify({ twin }) }),
+  deleteTwinModel: (id: number) => request<TwinInfo>(`/machines/${id}/twin/model`, { method: 'DELETE' }),
+  generateTwin: (id: number, body: { prompt?: string; image?: string; generator: 'local' | 'meshy' }) =>
+    request<TwinInfo>(`/machines/${id}/twin/generate`, { method: 'POST', body: JSON.stringify(body) }),
+  uploadTwinModel: async (id: number, file: File) => {
+    const res = await fetch(`/api/machines/${id}/twin/model?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+    return body as TwinInfo;
+  },
   browse: (connectionId: number, nodeId?: string) => request<BrowseNode[]>(`/connections/${connectionId}/browse${qs({ nodeId })}`),
 };

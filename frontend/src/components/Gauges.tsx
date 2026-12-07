@@ -49,6 +49,39 @@ export function RadialGauge({ value, size = 120, label = 'Health' }: { value: nu
   );
 }
 
+/**
+ * Instrument-style health read-out: a large condensed number over a linear bar with the
+ * 40 % (critical) and 80 % (degraded) alarm limits marked as ticks on the scale.
+ */
+export function HealthReadout({ value, label = 'Health', note }: { value: number | null | undefined; label?: string; note?: string }) {
+  const band = healthBand(value);
+  const pct = value == null ? 0 : Math.max(0, Math.min(100, value));
+  return (
+    <div className={`readout ${band ? `readout-${band}` : 'readout-none'}`} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value ?? undefined}>
+      <div className="readout-top">
+        <span className="readout-value">
+          {value == null ? '—' : Math.round(value)}
+          {value != null && <span className="readout-unit">%</span>}
+        </span>
+        <span className="readout-label">
+          {label}
+          {band && (
+            <span className="readout-band">
+              {BAND_LABEL[band].icon} {BAND_LABEL[band].label}
+            </span>
+          )}
+          {!band && note && <span className="readout-band">{note}</span>}
+        </span>
+      </div>
+      <div className="readout-scale" aria-hidden>
+        <span className="readout-fill" style={{ width: `${pct}%` }} />
+        <span className="readout-tick" style={{ left: '40%' }} />
+        <span className="readout-tick" style={{ left: '80%' }} />
+      </div>
+    </div>
+  );
+}
+
 /** Tiny health trend (0-100 fixed scale) with the 80 % line; the card title names the series. */
 export function Sparkline({ points, width = 220, height = 44 }: { points: { ts: string; health: number | null }[]; width?: number; height?: number }) {
   const valid = points.filter((p) => p.health != null);
@@ -70,8 +103,8 @@ export function Sparkline({ points, width = 220, height = 44 }: { points: { ts: 
       aria-label={`Health over the last 10 minutes, now ${Math.round(last.health!)} %`}>
       <title>{`Health, last 10 min: ${Math.round(last.health!)} % now`}</title>
       <line x1="0" x2={width} y1={y(80)} y2={y(80)} stroke="var(--axis)" strokeDasharray="3 3" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-      <path d={d} fill="none" stroke="var(--series-1)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-      <circle cx={x(last.ts)} cy={y(last.health!)} r="3" fill="var(--series-1)" stroke="var(--surface)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+      <path d={d} fill="none" stroke="var(--spark, var(--series-1))" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+      <circle cx={x(last.ts)} cy={y(last.health!)} r="3" fill="var(--spark, var(--series-1))" stroke="var(--surface)" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
     </svg>
   );
 }
