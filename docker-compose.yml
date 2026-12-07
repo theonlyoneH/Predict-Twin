@@ -1,3 +1,6 @@
+# Development:  docker compose up -d   (npm run db)  -> only PostgreSQL; run the rest with npm run dev
+# Whole stack:  npm run stack  = docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+#               (see docker-compose.app.yml)
 services:
   db:
     # Swap for timescale/timescaledb:latest-pg16 if you want hypertables later.
@@ -6,10 +9,10 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: predict
-      POSTGRES_PASSWORD: predict
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-predict}
       POSTGRES_DB: predict_twin
     ports:
-      - "${PG_PORT:-5432}:5432"
+      - "${PG_BIND:-127.0.0.1}:${PG_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro

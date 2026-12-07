@@ -1,0 +1,13 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/pki
+backend/data
+twin-gen
+ml/data
+.git
+*.log

@@ -152,7 +152,8 @@ async function main(): Promise<void> {
   if (!auth.enabled) console.warn('[auth] AUTH_ADMIN_PASSWORD is not set: the API is OPEN (anyone can control machines). Set it outside development.');
   else console.log(`[auth] login required (${auth.opts.users.map((u) => `${u.name}:${u.role}`).join(', ')})`);
   const app = express();
-  app.set('trust proxy', 'loopback');
+  // behind nginx (Docker) set TRUST_PROXY=uniquelocal so the login lockout sees the real client address
+  app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
   // same-origin UI (Vite proxy / nginx); CORS only for explicitly allowed origins
   if (config.corsOrigins.length) app.use(cors({ origin: config.corsOrigins, credentials: true }));
   // photos for image-to-3D are sent as data URIs

@@ -1,0 +1,92 @@
+# The whole stack in containers, on top of docker-compose.yml (PostgreSQL):
+#   cp .env.example .env    # set AUTH_ADMIN_PASSWORD
+#   npm run stack           # docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
+#   -> UI http://localhost:8080 (log in as admin), API for scripts http://localhost:4000
+# The photo-to-3D generator (twin-gen) needs the host GPU and stays outside: run `npm run twin-gen` on the host.
+services:
+  # ---- simulated plant ------------------------------------------------------------------
+  simulator:
+    build: ./simulator
+    hostname: simulator           # OPC UA servers advertise their host name in endpoint URLs
+    restart: unless-stopped
+    environment: &opcua-server
+      OPCUA_ALLOW_INSECURE: ${OPCUA_ALLOW_INSECURE:-true}
+      OPCUA_USER: ${OPCUA_USER:-}
+      OPCUA_PASSWORD: ${OPCUA_PASSWORD:-}
+      OPCUA_AUTO_ACCEPT_CERTS: ${OPCUA_AUTO_ACCEPT_CERTS:-true}
+      OPCUA_PKI_DIR: /app/pki
+
+  devices:
+    build: ./simulator
+    hostname: devices
+    command: ["npx", "tsx", "src/devices.ts"]
+    restart: unless-stopped
+    environment: *opcua-server
+
+  pi:
+    build: ./pi-agent
+    hostname: pi
+    restart: unless-stopped
+    environment: *opcua-server
+
+  # ---- application ------------------------------------------------------------------------
+  scorer:
+    build: ./ml
+    restart: unless-stopped
+    volumes:
+      - models:/app/ml/models
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+      scorer: { condition: service_started }
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://predict:${PG_PASSWORD:-predict}@db:5432/predict_twin
+      SCORER_URL: http://scorer:8000
+      TWIN_GEN_URL: ${TWIN_GEN_URL:-http://host.docker.internal:8100}
+      AUTH_ADMIN_PASSWORD: ${AUTH_ADMIN_PASSWORD:?set AUTH_ADMIN_PASSWORD in .env (see .env.example)}
+      TRUST_PROXY: uniquelocal
+      UI_URL: ${UI_URL:-http://localhost:8080}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - twins:/data/twins
+    ports:
+      - "127.0.0.1:${API_PORT:-4000}:4000"   # for scripts (smoke test); the UI goes through nginx
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend: { condition: service_healthy }
+    ports:
+      - "${UI_BIND:-127.0.0.1}:${UI_PORT:-8080}:80"
+
+  # One-shot: adds PI1, PCB1 and LASER1 and points the demo connections at the simulator containers.
+  setup:
+    image: node:22-alpine
+    depends_on:
+      backend: { condition: service_healthy }
+    restart: on-failure
+    working_dir: /scripts
+    volumes:
+      - ./scripts:/scripts:ro
+    environment:
+      BACKEND_URL: http://backend:4000
+      PT_USER: ${AUTH_ADMIN_USER:-admin}
+      PT_PASSWORD: ${AUTH_ADMIN_PASSWORD}
+      DEMO_MOTOR_ENDPOINT: opc.tcp://simulator:4840/UA/PredictTwin
+      DEMO_PI_ENDPOINT: opc.tcp://pi:4842/UA/PredictTwin
+      DEMO_DEVICES_ENDPOINT: opc.tcp://devices:4843/UA/PredictTwin
+    command: ["node", "setup-demo.mjs"]
+
+volumes:
+  models:
+  twins:

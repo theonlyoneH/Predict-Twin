@@ -5,6 +5,8 @@
 //   LASER1  Laser distance sensor -> device emulator     opc.tcp://localhost:4843
 // Removes the machines and connections of the old demo (M2, M3, VIB1, IOT1, LIDAR1, ifm emulators).
 // Usage: node scripts/setup-demo.mjs [backendUrl]      (safe to run again)
+// Endpoints can be overridden (Docker: the simulators run in their own containers):
+//   DEMO_MOTOR_ENDPOINT, DEMO_PI_ENDPOINT, DEMO_DEVICES_ENDPOINT
 const BASE = (process.argv[2] ?? process.env.BACKEND_URL ?? 'http://localhost:4000').replace(/\/$/, '') + '/api';
 
 // With auth on (AUTH_ADMIN_PASSWORD set on the backend), sign in with PT_USER (default admin) / PT_PASSWORD.
@@ -35,9 +37,20 @@ function sensorsFrom(profile, prefix) {
   }));
 }
 
+const MOTOR = process.env.DEMO_MOTOR_ENDPOINT ?? 'opc.tcp://localhost:4840/UA/PredictTwin';
+const PI = process.env.DEMO_PI_ENDPOINT ?? 'opc.tcp://localhost:4842/UA/PredictTwin';
+const DEVICES = process.env.DEMO_DEVICES_ENDPOINT ?? 'opc.tcp://localhost:4843/UA/PredictTwin';
+
+/** Find a connection by name (create it if missing) and make sure its endpoint is the expected one. */
 async function connection(name, kind, config) {
   const all = await api('/connections');
-  return all.find((c) => c.name === name) ?? api('/connections', { method: 'POST', body: JSON.stringify({ name, kind, config }) });
+  const found = all.find((c) => c.name === name);
+  if (!found) return api('/connections', { method: 'POST', body: JSON.stringify({ name, kind, config }) });
+  if (kind === 'opcua' && found.config.endpoint !== config.endpoint) {
+    console.log(`connection "${name}": endpoint ${found.config.endpoint} -> ${config.endpoint}`);
+    return api(`/connections/${found.id}`, { method: 'PATCH', body: JSON.stringify({ config: { ...found.config, endpoint: config.endpoint } }) });
+  }
+  return found;
 }
 
 // ---- remove the old demo ---------------------------------------------------------------
@@ -67,6 +80,7 @@ for (const c of await api('/connections')) {
 }
 
 // ---- the motor ---------------------------------------------------------------------------
+await connection('Simulator (OPC UA)', 'opcua', { endpoint: MOTOR });
 const machines = await api('/machines');
 const m1 = machines.find((m) => m.name === 'M1');
 if (m1 && m1.location !== 'Workshop – Drive motor') {
@@ -77,19 +91,19 @@ if (m1 && m1.location !== 'Workshop – Drive motor') {
 // ---- Pi, PCB, laser ----------------------------------------------------------------------
 const profiles = await api('/profiles');
 const p = (id) => profiles.find((x) => x.id === id);
-const devices = ['Device emulator (PCB + laser)', 'opcua', { endpoint: 'opc.tcp://localhost:4843/UA/PredictTwin' }];
+const devices = ['Device emulator (PCB + laser)', 'opcua', { endpoint: DEVICES }];
 const demo = [
-  { name: 'PI1', location: 'Lab bench – edge gateway', profile: 'raspberry-pi-4b', simulated: true, opcPrefix: 'PI1', conn: ['Pi agent (simulated)', 'opcua', { endpoint: 'opc.tcp://localhost:4842/UA/PredictTwin' }] },
+  { name: 'PI1', location: 'Lab bench – edge gateway', profile: 'raspberry-pi-4b', simulated: true, opcPrefix: 'PI1', conn: ['Pi agent (simulated)', 'opcua', { endpoint: PI }] },
   { name: 'PCB1', location: 'Lab bench – sensor board', profile: 'pcb-sensor', simulated: true, opcPrefix: 'PCB1', conn: devices },
   { name: 'LASER1', location: 'Conveyor – part position', profile: 'laser-distance', simulated: true, opcPrefix: 'LASER1', conn: devices },
 ];
 
 for (const d of demo) {
+  const c = await connection(...d.conn);
   if (machines.some((m) => m.name === d.name)) {
     console.log(`${d.name}: exists, skipped`);
     continue;
   }
-  const c = await connection(...d.conn);
   const m = await api('/machines', {
     method: 'POST',
     body: JSON.stringify({

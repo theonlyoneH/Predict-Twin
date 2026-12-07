@@ -1,0 +1,9 @@
+# Runtime dependencies of the scoring service only (the Docker image); notebooks need requirements.txt
+numpy==1.26.4
+pandas==3.0.1
+scipy==1.15.3
+scikit-learn==1.8.0
+joblib==1.5.3
+fastapi==0.128.8
+uvicorn==0.44.0
+pydantic==2.12.5

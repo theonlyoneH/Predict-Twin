@@ -10,7 +10,6 @@ export const config = {
   corsOrigins: (process.env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean),
   databaseUrl: process.env.DATABASE_URL ?? 'postgres://predict:predict@localhost:5432/predict_twin',
   migrateOnStart: bool(process.env.MIGRATE_ON_START, true),
-  opcEndpoint: process.env.OPCUA_ENDPOINT ?? 'opc.tcp://localhost:4840/UA/PredictTwin',
   ingestFlushMs: num(process.env.INGEST_FLUSH_MS, 1500),
   // OPC UA client security defaults (each connection can override them in its settings)
   opcuaSecurityMode: (['None', 'Sign', 'SignAndEncrypt'].includes(process.env.OPCUA_SECURITY_MODE ?? '') ? process.env.OPCUA_SECURITY_MODE : 'None') as 'None' | 'Sign' | 'SignAndEncrypt',
