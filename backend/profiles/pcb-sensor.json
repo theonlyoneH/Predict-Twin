@@ -1,0 +1,21 @@
+{
+  "id": "pcb-sensor",
+  "name": "Sensor PCB (MCU board + attached sensor)",
+  "description": "Custom PCB with a 3.3 V regulator and an environmental sensor attached over I2C. The model learns the board's normal temperature, rail voltage, current and ripple, and the sensor's normal readings; a failing regulator or a loose sensor connector shows up as deviation.",
+  "connectionKind": "opcua",
+  "twin": "pcb",
+  "simulatable": false,
+  "defaultEndpoint": "opc.tcp://localhost:4843/UA/PredictTwin",
+  "defaultPrefix": "PCB1",
+  "addressHelp": "OPC UA NodeIds. {prefix} is the board's node prefix (default PCB1).",
+  "model": { "features": ["board_temp", "rail_v", "current_ma", "ripple_mv", "i2c_errors"], "baselineMinutes": 15 },
+  "sensors": [
+    { "key": "board_temp", "label": "Board temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.BoardTemp" }, "limitOp": ">", "limitValue": 60, "limitClear": 57, "twinPart": "regulator" },
+    { "key": "rail_v", "label": "3.3 V rail", "unit": "V", "digits": 3, "address": { "nodeId": "ns=1;s={prefix}.RailVolts" }, "limitOp": "<", "limitValue": 3.135, "limitClear": 3.16, "twinPart": "regulator" },
+    { "key": "current_ma", "label": "Supply current", "unit": "mA", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Current" }, "limitOp": ">", "limitValue": 180, "limitClear": 170, "twinPart": "mcu" },
+    { "key": "ripple_mv", "label": "Rail ripple", "unit": "mV", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Ripple" }, "limitOp": ">", "limitValue": 60, "limitClear": 50, "twinPart": "regulator" },
+    { "key": "sensor_temp", "label": "Ambient temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.SensorTemp" }, "modelFeature": false, "twinPart": "sensor" },
+    { "key": "humidity", "label": "Humidity", "unit": "%RH", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Humidity" }, "modelFeature": false, "twinPart": "sensor" },
+    { "key": "i2c_errors", "label": "I2C errors", "unit": "/min", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.I2cErrors" }, "limitOp": ">", "limitValue": 20, "limitClear": 5, "twinPart": "sensor" }
+  ]
+}

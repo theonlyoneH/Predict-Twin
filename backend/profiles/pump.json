@@ -1,7 +1,7 @@
 {
   "id": "pump",
-  "name": "Pump (motor + bearing + pump)",
-  "description": "Rotating machine with temperature, vibration, current and speed. Matches the Predict-Twin simulator; works with any OPC UA server that publishes these four values.",
+  "name": "Electric motor",
+  "description": "Electric motor with temperature, vibration, current and speed. Matches the Predict-Twin simulator; works with any OPC UA server that publishes these four values.",
   "connectionKind": "opcua",
   "twin": "pump",
   "simulatable": true,

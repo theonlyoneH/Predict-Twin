@@ -1,0 +1,20 @@
+{
+  "id": "laser-distance",
+  "name": "Laser distance sensor",
+  "description": "Fixed time-of-flight laser distance sensor aimed at a target. Signal strength and distance noise show a dirty lens; laser output and diode temperature show an ageing laser diode.",
+  "connectionKind": "opcua",
+  "twin": "laser",
+  "simulatable": false,
+  "defaultEndpoint": "opc.tcp://localhost:4843/UA/PredictTwin",
+  "defaultPrefix": "LASER1",
+  "addressHelp": "OPC UA NodeIds. {prefix} is the sensor's node prefix (default LASER1).",
+  "model": { "features": ["signal_pct", "noise_mm", "laser_temp", "laser_power"], "baselineMinutes": 15 },
+  "sensors": [
+    { "key": "distance_mm", "label": "Distance", "unit": "mm", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.Distance" }, "modelFeature": false, "twinPart": "optics" },
+    { "key": "signal_pct", "label": "Signal strength", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Signal" }, "limitOp": "<", "limitValue": 50, "limitClear": 55, "twinPart": "optics" },
+    { "key": "noise_mm", "label": "Distance noise", "unit": "mm", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.Noise" }, "limitOp": ">", "limitValue": 2, "limitClear": 1.6, "twinPart": "optics" },
+    { "key": "laser_temp", "label": "Laser temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.LaserTemp" }, "limitOp": ">", "limitValue": 42, "limitClear": 40, "twinPart": "laser" },
+    { "key": "laser_power", "label": "Laser output", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.LaserPower" }, "limitOp": "<", "limitValue": 75, "limitClear": 78, "twinPart": "laser" },
+    { "key": "supply_v", "label": "Supply voltage", "unit": "V", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.SupplyVolts" }, "modelFeature": false, "limitOp": "<", "limitValue": 21.6, "limitClear": 22, "twinPart": "electronics" }
+  ]
+}

@@ -9,10 +9,9 @@
     "dev": "tsx watch src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "sim:ifm": "tsx src/ifm-emulator.ts"
+    "sim:devices": "tsx watch src/devices.ts"
   },
   "dependencies": {
-    "modbus-serial": "^8.0.25",
     "node-opcua": "^2.150.0"
   },
   "devDependencies": {
