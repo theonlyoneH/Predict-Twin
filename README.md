@@ -3,9 +3,19 @@
 Predictive-maintenance digital twin for a fleet of machines. Machines are read over **OPC UA**, **Modbus TCP** or the
 **ifm IoT Core JSON** interface of IO-Link masters; a Node.js backend ingests them into **PostgreSQL**, sends rolling
 windows to a **Python scoring service** every 5 s, stores **health %, failure risk and per-sensor contributions**, runs
-an **alert engine** and pushes everything live to a **React** dashboard (fleet view, digital twins, alerts, an
-add-machine wizard). Out of the box: three simulated pumps, a **Raspberry Pi 4B** (real board or simulated) and two
-ifm IO-Link masters (emulated).
+an **alert engine** and pushes everything live to a **React** dashboard (fleet view, interactive **3D digital twins**,
+alerts, an add-machine wizard). Out of the box: four machines, each with its own rotatable 3D twin:
+
+| Machine | What it is | Source |
+|---|---|---|
+| **M1** | Electric motor (windings, bearing, shaft) | motor simulator, OPC UA `:4840` |
+| **PI1** | Raspberry Pi 4B, laid out from the official drawing: USB 3.0/2.0, Gigabit Ethernet, USB-C power, 2× micro-HDMI, audio, GPIO, CSI/DSI, microSD; the board glows amber → red around the SoC as the CPU heats up (amber ≥ 70 °C, red ≥ 78 °C) | Pi agent, real board or simulated, OPC UA `:4842` |
+| **PCB1** | Sensor PCB (MCU + 3.3 V regulator) with an I2C temperature/humidity sensor attached | device emulator, OPC UA `:4843` |
+| **LASER1** | Fixed laser distance sensor (lens, laser diode, electronics) with a steady beam onto a target 500 mm away | device emulator, OPC UA `:4843` |
+
+On each machine's Overview: drag to rotate the twin, scroll to zoom, click a part to see its readings, and (simulated
+machines) **inject a fault** — break the Pi's fan, fail the PCB's regulator, get the laser's lens dirty — and watch the
+part change colour as the AI picks it up.
 
 ```
                          ┌──────────────────────────── backend (Node, :4000) ─────────────────────────────┐
@@ -22,11 +32,11 @@ ml/: collect.py → generate_dataset.py → train_v2.ipynb → models/model_v2.j
 
 Other data sources (one driver per connection, any sensor set per machine):
   pi-agent (:4840 on the Pi, :4842 simulated) ──OPC UA──▶  ┐
-  ifm AL1342 / emulator (:5020)            ──Modbus TCP─▶  ├─ backend FleetManager ─▶ same pipeline as above
-  ifm AL1350/52 / emulator (:8081)         ──IoT Core──▶   ┘   (new machines: learn baseline → Train → scored)
+  device emulator PCB1 + LASER1 (:4843)    ──OPC UA──▶   ├─ backend FleetManager ─▶ same pipeline as above
+  any Modbus TCP / ifm IoT Core device     ──────────▶   ┘   (new machines: learn baseline → Train → scored)
 ```
 
-## Status: 60 % milestone (Phase 2)
+## Status: Phase 2 + 2B + 3D twins done (v0.8)
 
 | Item | Status |
 |---|---|
@@ -38,10 +48,12 @@ Other data sources (one driver per connection, any sensor set per machine):
 | Alert engine (AI, plant limits, system), acknowledge / resolve / auto-resolve, webhook | ✅ |
 | Fleet page, machine page, digital twin, health chart with alert markers, alerts page, toasts | ✅ |
 | Evaluation report (lead time over 20+ cycles, false alarms per hour, Spearman ρ, AI4I) | ✅ |
-| Tests: 90 unit tests + end-to-end smoke test (passed 3/3 on the v2 model) | ✅ |
+| Tests: 101 unit tests (simulator 9, backend 62, pi-agent 4, Python 26) + end-to-end smoke test (passed, 7 Dec 2026) | ✅ |
 | **Phase 2B:** UI/UX overhaul (sidebar, back button, tabs, events timeline, CSV, bulk alert actions) | ✅ |
 | **Phase 2B:** add/edit/delete machines from the UI, any sensors, OPC UA / Modbus TCP / ifm IoT Core | ✅ |
-| **Phase 2B:** Raspberry Pi 4B agent + load-aware model; ifm IO-Link master emulator | ✅ |
+| **Phase 2B:** Raspberry Pi 4B agent + load-aware model | ✅ |
+| **v0.8:** interactive 3D twins (motor, Pi 4B, sensor PCB, laser sensor), device emulator with fault switches (replaces the ifm emulator) | ✅ |
+| **v0.8:** auto-generated twins from any sensor list, `.glb` upload, photo → 3D on your own GPU (`twin-gen`), optional Meshy API | ✅ |
 | Auth, OPC UA security, Dockerfiles, CI, RUL model, ONNX, email/SMS | ⏳ Phase 3 |
 
 ## Prerequisites
@@ -59,8 +71,8 @@ cd ml && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.t
 
 # every time
 npm run db      # Postgres in Docker (schema + M1 created on first start; the backend applies migrations)
-npm run dev     # simulator, simulated Pi, ifm emulator, backend, scorer, frontend  ->  http://localhost:5173
-node scripts/add-demo-machines.mjs   # once: adds PI1 (simulated Pi), VIB1 (Modbus), IOT1 (IoT Core) via the API
+npm run dev     # motor simulator, simulated Pi, PCB/laser emulator, backend, scorer, frontend  ->  http://localhost:5173
+npm run setup   # once, with the stack running: adds PI1, PCB1, LASER1 (removes the old M2/M3/LIDAR1/ifm demo machines)
 npm test        # vitest (simulator, backend, pi-agent) + pytest (ml)
 npm run smoke   # end-to-end check against the running stack (~7 min)
 ```
@@ -72,7 +84,7 @@ Port 5432 taken by a local Postgres? `echo PG_PORT=5433 > .env`, then set `DATAB
 
 **Machines → + Add machine** walks through four steps:
 
-1. **Type**: Pump, Raspberry Pi 4B, ifm AL1342 (Modbus TCP), ifm IO-Link master with IoT Core (JSON), or Custom.
+1. **Type**: Electric motor, Raspberry Pi 4B, Sensor PCB, Laser distance sensor, or Custom (any OPC UA / Modbus TCP / ifm IoT Core device).
    A type is a template (`backend/profiles/*.json`): a preset sensor list, the twin diagram and the model recipe.
 2. **Name & connection**: pick an existing connection or create one: an OPC UA endpoint, a Modbus TCP host/port/unit,
    or an IoT Core URL. **Test connection** shows what the device answers. For pumps on the simulator you can tick
@@ -92,13 +104,15 @@ their Settings tab or the Machines page.
 |---|---|---|
 | Predict-Twin simulator | OPC UA `opc.tcp://localhost:4840/UA/PredictTwin` | pumps M1-M3 + any you add |
 | Raspberry Pi 4B | OPC UA from `pi-agent` on the Pi (`:4840`) | see [pi-agent/README.md](pi-agent/README.md); `npm --prefix pi-agent run simulate` = simulated Pi on `:4842` |
-| ifm AL1342 (8-port IO-Link master) | **Modbus TCP** | register addresses come from the AL1342 manual, bit layouts from each sensor's IODD; the template matches the emulator and is an example |
+| Sensor PCB, laser sensor | OPC UA from the device emulator (`:4843`) | or any board/sensor publishing the same NodeIds |
+| ifm AL1342 (8-port IO-Link master) | **Modbus TCP** (Custom type) | register addresses from the AL1342 manual, bit layouts from each sensor's IODD |
 | ifm AL1350 / AL1352 and other IoT Core masters | **HTTP/JSON** `getdatamulti` on `/iolinkmaster/port[n]/iolinkdevice/pdin` | bit offsets per IODD |
 | ifm SolutionBlock (AL15xx), PLCs, other OPC UA servers | OPC UA | browse and click the values |
 
-The **ifm emulator** (`npm --prefix simulator run sim:ifm`, started by `npm run dev`) serves a vibration sensor on
-port 1 and a temperature sensor on port 2 over both Modbus TCP (`:5020`) and IoT Core JSON (`:8081`). Make its
-bearing wear: `curl -X POST localhost:8081/sim -d "{\"degrading\":true}"`; new bearing: `-d "{\"reset\":true}"`.
+The **device emulator** (`npm --prefix simulator run sim:devices`, started by `npm run dev`) serves PCB1 and LASER1
+over OPC UA on `:4843`. Faults are switched on from the machine's Overview or Settings tab (or by writing the
+`<name>.Sim.*` Boolean nodes) and develop over ~4 minutes; switching back recovers in ~10 s. PCB1 and LASER1 start in
+learning mode: after 15 min of normal data press **Train model** in Settings.
 
 ### Raspberry Pi 4B
 
@@ -125,6 +139,33 @@ A machine trained only on its own healthy data reports *distance from normal*: h
 machine leaves its normal envelope and is not a graded remaining-life gauge. Graded health (as for the pumps) needs
 run-to-failure history to calibrate.
 
+## Digital twins: generated automatically, or bring your own model
+
+Every machine gets a 3D twin. The four demo types have hand-built models; **any other machine gets one generated
+automatically** the moment it is created, and anyone can replace it from **Settings → Digital twin**:
+
+```
+sensor list ──classify (key, label, unit, twinPart)──▶ parts ──▶ procedural 3D machine (one module per part)
+                                                         │
+ .glb upload (any generator, CAD export, model library) ─┤──▶ your 3D model + a marker per part (click to place;
+ photo ──your GPU (twin-gen, free) or Meshy API──▶ .glb┘      clicking a named mesh links it, so it changes colour)
+```
+
+* **From sensors** (default, offline): sensors are grouped into parts (thermal, bearing & vibration, drive & shaft,
+  pressure & flow, electrical, environment, measurement, controller & status) and each part becomes a module
+  (heatsink, motor, tank, cabinet, sensor head …) on a common base. It follows the sensor list when you edit it.
+* **Upload 3D model**: any `.glb` up to 60 MB. Free/online sources: [Hunyuan3D-2](https://huggingface.co/spaces/tencent/Hunyuan3D-2)
+  (photo → 3D), [TRELLIS](https://github.com/microsoft/TRELLIS), [Meshy](https://www.meshy.ai), [Tripo](https://www.tripo3d.ai),
+  [Hyper3D Rodin](https://hyper3d.ai), the manufacturer's CAD (STEP → .glb in FreeCAD/Blender) or Sketchfab.
+* **Generate with AI → Your GPU · free**: photo → 3D on your own NVIDIA GPU (6 GB+) with Hunyuan3D-2mini. Once:
+  `npm run twin-gen:install`; then keep `npm run twin-gen` running next to `npm run dev`. See [twin-gen/README.md](twin-gen/README.md).
+* **Generate with AI → Meshy · paid**: set `MESHY_API_KEY` in `backend/.env` and type a description or add a photo.
+* **Parts**: rename, regroup sensors, add parts, then *Place on model* and click where each part is. Colours come
+  from the same σ deviations, plant limits and flags as the built-in twins. *Use the built-in … model* switches back.
+
+API: `GET/PUT /api/machines/:id/twin`, `POST …/twin/auto`, `POST …/twin/use`, `POST|GET|DELETE …/twin/model`,
+`POST …/twin/generate`. Models are stored under `backend/data/twins/<machineId>/`.
+
 ## Configuration
 
 | Service | Variable | Default | Meaning |
@@ -140,6 +181,9 @@ run-to-failure history to calibrate.
 | | `INGEST_FLUSH_MS` | 1500 | bulk-insert period |
 | | `SCORER_URL` | `http://localhost:8000` | scoring service |
 | | `SCORE_INTERVAL_MS` / `SCORE_WINDOW_S` / `SCORE_MIN_ROWS` / `SCORE_TIMEOUT_MS` | 5000 / 300 / 30 / 4000 | scoring loop |
+| | `TWIN_GEN_URL` | `http://localhost:8100` | local photo → 3D generator (`npm run twin-gen`) |
+| | `MESHY_API_KEY` | — | enables *Generate with AI* for twins (text/photo → 3D via Meshy) |
+| | `TWIN_DIR` / `TWIN_MAX_MB` | `backend/data/twins` / 60 | where twin models are stored, upload limit |
 | | `ALERT_WEBHOOK_URL` | — | optional: receives a JSON POST per raised alert |
 | pi-agent | `MACHINE` / `PORT` / `SIMULATE` | PI1 / 4840 (4842 simulated) / – | see pi-agent/README.md |
 | ifm emulator | `MODBUS_PORT` / `IOTCORE_PORT` / `MINUTES_TO_FAILURE` | 5020 / 8081 / 6 | |
@@ -289,7 +333,7 @@ monotonically), but they raise 0.08-0.17 false alarms per hour on healthy data; 
   on its own (`SYS_SCORER_DOWN` alert after 30 s).
 * node-opcua prints a few `BadNodeIdUnknown … read_operational_limits` lines after reconnecting. They are harmless.
 
-## Phase 3 (the remaining 40 %)
+## Phase 3 (what is left)
 
 Auth and OPC UA security, Dockerfiles for every service, CI, a proper remaining-useful-life model, ONNX scoring in
 Node, email/SMS notifications, a retraining pipeline, a real PLC connection, load testing and the final report.

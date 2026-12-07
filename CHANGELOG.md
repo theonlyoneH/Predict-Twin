@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.8-twins (3D digital twins and twin generation)
+
+### Added
+- **Interactive 3D twins** (three.js / react-three-fiber): motor + pump, Raspberry Pi 4B, sensor PCB, laser distance
+  sensor. Rotate, zoom, click a part for its sensors; parts are coloured by their state; small spinning twins on fleet cards.
+- **Device emulator** (`simulator/src/devices.ts`, OPC UA `:4843`): PCB1 and LASER1 with fault switches (dirty lens,
+  ageing diode, failing regulator …) driven from the UI (`SimSwitches`). Profiles `pcb-sensor` and `laser-distance`.
+- **Auto twins:** any machine without a built-in model gets a twin built from its sensor list (sensors grouped into
+  parts, one 3D module per part); it follows the sensor list when that is edited.
+- **Bring your own model:** upload a `.glb` (up to 60 MB) in Settings → Digital twin, click to place each part; named
+  meshes are linked and change colour.
+- **AI generation:** `twin-gen/` turns a photo into a 3D model on the local GPU (Hunyuan3D-2mini, ~45 s on an
+  RTX 5050, free; `npm run twin-gen:install`, `npm run twin-gen`). Optional Meshy API (`MESHY_API_KEY`) for text/photo → 3D.
+- Migration 008 (`machines.twin_spec`), twin API `/api/machines/:id/twin…` (`backend/src/twin`), models stored in
+  `backend/data/twins/`. Twin tests in `backend/test/twin.test.ts`.
+- `npm run setup` (`scripts/setup-demo.mjs`, was `add-demo-machines.mjs`) adds PI1, PCB1 and LASER1.
+
+### Removed
+- The ifm IO-Link master emulator and its AL1342 / IoT Core templates (replaced by the device emulator). The Modbus TCP
+  and ifm IoT Core drivers stay, so real ifm masters can still be added as Custom machines.
+
+### Notes
+- Hunyuan3D-2 is under the Tencent Hunyuan 3D 2.0 Community License (not valid in the EU, UK and South Korea).
+- The Meshy path is tested only against a mock server (no API key).
+
+
 ## v0.7-phase2b (UI/UX, configurable machines, Raspberry Pi, ifm IO-Link masters)
 
 ### Added

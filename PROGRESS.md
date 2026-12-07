@@ -1,5 +1,61 @@
 # Predict-Twin: Progress Report
 
+## ▶ Current status: 7 Dec 2026
+
+**Where we are:** Phase 1 (pipeline + model) and Phase 2 / 2B (live scoring, alerts, multi-machine, configurable
+machines, Raspberry Pi, new UI) are done and committed (last commit `f8f3ab0`). Since then, **3D digital twins
+and the twin-generation pipeline** have been built, tested and committed (v0.8).
+
+### Done in v0.8 (committed 7 Dec 2026)
+
+| Area | What was built | Tested |
+|---|---|---|
+| 3D twins | Interactive 3D twins (rotate, zoom, click a part) for the motor, Raspberry Pi 4B, sensor PCB and laser distance sensor; parts change colour with their state; small turning twins on the fleet cards | ✅ in the browser |
+| Device emulator | PCB1 and LASER1 over OPC UA (`:4843`) with fault switches (dirty lens, ageing diode, failing regulator …) replacing the old ifm emulator; `npm run setup` adds the demo machines | ✅ |
+| **Auto twins** | Every machine without a built-in model gets a 3D twin built from its sensor list (sensors grouped into parts, one 3D module per part). Follows the sensor list when it is edited | ✅ new Custom machine got a 6-part twin |
+| **Upload a model** | Settings → Digital twin → Upload `.glb` (any generator, CAD export, model library); click to place each part on the model; named meshes change colour | ✅ with a multi-part sample model |
+| **Free AI generation** | `twin-gen/`: photo → 3D on the laptop's own GPU (Hunyuan3D-2mini, RTX 5050, ~45 s per model, free). `npm run twin-gen:install` once, then `npm run twin-gen` | ✅ motor photo → correct 3D shape, attached through the app |
+| Paid AI generation | Meshy API as an option (`MESHY_API_KEY`), text or photo → textured 3D | ⚠ tested against a fake Meshy server only (no key) |
+| Backend / DB | Migration 008 (`twin_spec`), twin API (`/api/machines/:id/twin…`), models stored in `backend/data/twins/` | ✅ 62 backend tests pass |
+
+### Next tasks (to finish the project)
+
+**1. Wrap up the twin work (do first)**
+- [x] Run the **full** test suite (`npm test`: simulator, backend, pi-agent, pytest) and `npm run smoke`; fix anything that broke. **7 Dec: 101/101 unit tests pass, all packages type-check, frontend builds, smoke test passed (AI warning ≈ 159 days before failure, ≈ 136 days before the first threshold alarm)**
+- [x] **Commit** the uncommitted work in logical commits (3D twins + emulator, twin pipeline, local generator)
+- [ ] Decide whether to delete the unused 3.8 GB `model.fp16.ckpt` duplicate in the Hugging Face cache
+- [x] Update the README status table (it still says "60 % milestone") and `CHANGELOG.md` (new v0.8 entry)
+
+**2. Finish the twin generator**
+- [ ] **Text → 3D for free** on the local GPU (free text-to-image step, then Hunyuan3D; slower on 8 GB)
+- [ ] Add the twin step to the add-machine wizard (optional "Digital twin" step after Sensors) so new users find it
+- [ ] Fleet page: thumbnails of large uploaded models load the whole `.glb` per card; use a lighter preview if it gets slow
+- [ ] Optional: start `twin-gen` from `npm run dev` when it is installed
+
+**3. Demo and report**
+- [ ] Update `DEMO.md` with the new parts: 3D twins, fault injection, building a twin from a photo
+- [ ] Final report: method, results (lead time, false alarms, AI4I), twin pipeline, limitations
+- [ ] Rehearse the demo end to end on a fresh start (`npm run db`, `npm run dev`, `npm run setup`)
+
+**4. Phase 3 (from the roadmap; pick what the review needs)**
+- [ ] Authentication on the API and UI (the control endpoints are open)
+- [ ] OPC UA security (signing/encryption instead of `SecurityMode.None`)
+- [ ] Dockerfiles for every service + one `docker compose up` for the whole stack
+- [ ] CI (GitHub Actions running the tests)
+- [ ] Remaining-useful-life (RUL) model, ONNX export, email/SMS notifications
+
+### Decisions needed
+
+- Which Phase 3 items does the review actually require, and what is the deadline?
+- Delete the 3.8 GB duplicate model file? (safe; the app no longer uses it)
+
+> Licence note: Hunyuan3D-2 (used by `twin-gen`) is under the Tencent Hunyuan 3D 2.0 Community License, which does
+> not cover the EU, UK and South Korea. Fine for this project; check it before any commercial use.
+
+---
+
+*Everything below is the earlier snapshot from 26 Nov 2026 (Phase 1, about 30 %), kept for history.*
+
 *Status as of 26 Nov 2026. The last code changes were made on 10 Oct 2026.*
 
 This document covers everything built so far in detail: what each part does, how it works, what
