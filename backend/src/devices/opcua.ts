@@ -41,6 +41,15 @@ export const SIM_KNOBS: Record<string, { key: string; node: string; type: 'Boole
     { key: 'targetLoad', node: 'TargetLoad', type: 'Double', label: 'CPU load (-1 = automatic cycle)' },
     { key: 'underVoltage', node: 'UnderVoltage', type: 'Boolean', label: 'Weak power supply' },
   ],
+  // simulator/src/devices.ts (npm --prefix simulator run sim:devices)
+  'pcb-sensor': [
+    { key: 'regulatorOk', node: 'RegulatorOk', type: 'Boolean', label: 'Regulator healthy' },
+    { key: 'sensorOk', node: 'SensorOk', type: 'Boolean', label: 'Sensor connector seated' },
+  ],
+  'laser-distance': [
+    { key: 'lensClean', node: 'LensClean', type: 'Boolean', label: 'Lens clean' },
+    { key: 'laserOk', node: 'LaserOk', type: 'Boolean', label: 'Laser diode healthy' },
+  ],
 };
 
 export class DeviceUnavailableError extends Error {

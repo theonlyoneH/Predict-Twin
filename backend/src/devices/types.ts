@@ -80,7 +80,9 @@ export interface MachineConfig {
   location: string | null;
   description: string | null;
   profile: string;
+  /** Built-in twin ('pump', 'pi', 'pcb', 'laser') or 'generated' (described by twinSpec). */
   twin: string;
+  twinSpec: import('../twin/spec').TwinSpec | null;
   enabled: boolean;
   simulated: boolean;
   /** OPC UA browse prefix of a simulated machine (Mode / SpeedFactor / Reset / Sim.Wear live under it). */

@@ -170,6 +170,7 @@ interface MachineRow {
   simulated: boolean;
   opc_prefix: string | null;
   connection_id: number | null;
+  twin_spec: MachineConfig['twinSpec'];
 }
 interface SensorRow {
   machine_id: number;
@@ -189,7 +190,7 @@ interface SensorRow {
 
 export async function listMachineConfigs(opts: { enabledOnly?: boolean } = {}): Promise<MachineConfig[]> {
   const ms = await sequelize.query<MachineRow>(
-    `SELECT id, name, location, description, profile, twin, enabled, simulated, opc_prefix, connection_id
+    `SELECT id, name, location, description, profile, twin, twin_spec, enabled, simulated, opc_prefix, connection_id
      FROM machines ${opts.enabledOnly ? 'WHERE enabled' : ''} ORDER BY id`,
     { type: QueryTypes.SELECT },
   );
@@ -201,6 +202,7 @@ export async function listMachineConfigs(opts: { enabledOnly?: boolean } = {}): 
     description: m.description,
     profile: m.profile,
     twin: m.twin,
+    twinSpec: m.twin_spec ?? null,
     enabled: m.enabled,
     simulated: m.simulated,
     opcPrefix: m.opc_prefix,
@@ -254,4 +256,11 @@ export async function replaceSensors(machineId: number, sensors: SensorConfig[],
       },
     );
   }
+}
+
+/** Store a machine's twin type and generated-twin spec. */
+export async function saveTwin(machineId: number, twin: string, spec: MachineConfig['twinSpec']): Promise<void> {
+  await sequelize.query(`UPDATE machines SET twin = :twin, twin_spec = CAST(:spec AS jsonb) WHERE id = :id`, {
+    replacements: { id: machineId, twin, spec: spec ? JSON.stringify(spec) : null },
+  });
 }

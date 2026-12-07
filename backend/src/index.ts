@@ -20,6 +20,7 @@ import { errorHandler, machinesRouter } from './routes/machines';
 import { insertHealth, latestHealth } from './scoring/store';
 import { ScoringWorker } from './scoring/worker';
 import type { HealthResult, LiveReading, WsMessage } from './types';
+import { TwinService } from './twin/service';
 import { createWsHub } from './ws';
 
 async function lastResetAt(id: number): Promise<Date | null> {
@@ -141,8 +142,11 @@ async function main(): Promise<void> {
   };
 
   // ---- HTTP ------------------------------------------------------------------------------------
+  const twins = new TwinService();
   const app = express();
   app.use(cors());
+  // photos for image-to-3D are sent as data URIs
+  app.use('/api/machines/:id/twin/generate', express.json({ limit: '25mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.get('/api/status', (_req, res) => {
     const statuses = fleet.allStatuses();
@@ -164,6 +168,7 @@ async function main(): Promise<void> {
     machinesRouter(fleet, {
       extend: (router) => {
         extendWithHealth(router);
+        twins.extend(router);
         extendWithAlerts(alerts)(router);
         router.get('/:id/events', async (req, res, next) => {
           try {
@@ -179,6 +184,8 @@ async function main(): Promise<void> {
         worker.reset(id);
         void seed(id);
       },
+      afterSave: (id) => twins.sync(id),
+      afterDelete: (id) => twins.deleteFiles(id),
       train,
       modelInfo,
     }),
@@ -232,6 +239,8 @@ async function main(): Promise<void> {
   await new Promise<void>((resolve) => server.listen(config.port, resolve));
   console.log(`[api] listening on http://localhost:${config.port}  (WebSocket at ws://localhost:${config.port}/ws)`);
 
+  const generated = await twins.ensureAll();
+  if (generated) console.log(`[twin] generated digital twins for ${generated} machine(s)`);
   await fleet.start();
   for (const id of fleet.machineIds()) await seed(id);
   worker.start();

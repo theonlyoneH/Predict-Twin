@@ -36,6 +36,10 @@ export interface MachineRouterHooks {
   onChanged?: (machineId: number) => void;
   /** Train a model for a machine; returns the scorer's report. */
   train?: (m: MachineConfig, body: Record<string, unknown>) => Promise<unknown>;
+  /** Awaited after a machine was saved (before the response), e.g. to regenerate its twin. */
+  afterSave?: (machineId: number) => Promise<void>;
+  /** Awaited after a machine was deleted. */
+  afterDelete?: (machineId: number) => Promise<void>;
   /** Model / learning status for the Settings tab. */
   modelInfo?: (m: MachineConfig) => Promise<unknown>;
 }
@@ -104,6 +108,7 @@ export function machinesRouter(fleet: FleetManager, hooks: MachineRouterHooks = 
         if (/unique/i.test((e as Error).message)) throw new ValidationError(`a machine called ${b.name} already exists`);
         throw e;
       });
+      await hooks.afterSave?.(id);
       await fleet.reload();
       hooks.onChanged?.(id);
       res.status(201).json(await getMachineConfig(id));
@@ -135,6 +140,7 @@ export function machinesRouter(fleet: FleetManager, hooks: MachineRouterHooks = 
         if (/unique/i.test((e as Error).message)) throw new ValidationError(`a machine called ${b.name} already exists`);
         throw e;
       });
+      await hooks.afterSave?.(id);
       await fleet.reload();
       hooks.onChanged?.(id);
       res.json(await getMachineConfig(id));
@@ -150,6 +156,7 @@ export function machinesRouter(fleet: FleetManager, hooks: MachineRouterHooks = 
         await sequelize.query(`DELETE FROM alerts WHERE machine_id = :id`, { replacements: { id }, transaction: t });
         await sequelize.query(`DELETE FROM machines WHERE id = :id`, { replacements: { id }, transaction: t });
       });
+      await hooks.afterDelete?.(id);
       await fleet.reload();
       hooks.onChanged?.(id);
       res.json({ ok: true });

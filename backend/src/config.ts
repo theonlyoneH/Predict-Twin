@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { resolve } from 'node:path';
 
 const num = (v: string | undefined, d: number) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
 const bool = (v: string | undefined, d: boolean) => (v == null || v === '' ? d : !/^(0|false|no|off)$/i.test(v));
@@ -19,4 +20,13 @@ export const config = {
 
   // Alerts (WS4)
   alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+
+  // Generated digital twins: uploaded / generated 3D models, optional text/image-to-3D service
+  twinDir: process.env.TWIN_DIR || resolve(__dirname, '..', 'data', 'twins'),
+  twinMaxMb: num(process.env.TWIN_MAX_MB, 60),
+  localGenUrl: (process.env.TWIN_GEN_URL || 'http://localhost:8100').replace(/\/$/, ''),
+  meshyApiKey: process.env.MESHY_API_KEY || null,
+  meshyBaseUrl: process.env.MESHY_BASE_URL || 'https://api.meshy.ai',
+  meshyAiModel: process.env.MESHY_AI_MODEL || 'latest',
+  meshyTextureModel: process.env.MESHY_TEXTURE_MODEL || 'meshy-6-lite',
 };
