@@ -333,6 +333,23 @@ function FleetThumb({ m }: { m: FleetMachine }) {
   const scored = m.available && m.modelStatus !== 'untrained' && !!h;
   const parts = useMemo(() => buildParts({ twin, sensors: m.sensors, values, health: h, scored, spec }), [twin, m.sensors, values, h, scored, spec]);
   if (!HAS_3D(twin)) return null;
+  // An uploaded / generated .glb can be many MB: cards show its stored preview with live part dots instead.
+  const thumb = twin === 'generated' ? spec?.model?.thumb : null;
+  if (thumb) {
+    return (
+      <div className={`fleet-thumb fleet-thumb-img ${m.available ? '' : 'is-offline'}`} aria-hidden>
+        <img src={`/api/machines/${m.id}/twin/thumbnail?v=${encodeURIComponent(thumb)}`} alt="" loading="lazy" decoding="async" />
+        <div className="thumb-parts">
+          {parts.map((p) => (
+            <span key={p.id} className={`thumb-part lvl-${p.level}`} title={p.name}>
+              <i />
+              {p.name}
+            </span>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={`fleet-thumb ${m.available ? '' : 'is-offline'}`} aria-hidden>
       <Suspense fallback={null}>

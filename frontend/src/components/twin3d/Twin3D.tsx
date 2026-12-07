@@ -156,6 +156,8 @@ export interface Twin3DProps {
   /** Generated twins with a 3D model: the part whose anchor the next click sets. */
   placing?: string | null;
   onPlace?: (partId: string, anchor: [number, number, number], node: string | null) => void;
+  /** Generated twins with a 3D model: receives one preview image after the model has rendered. */
+  onSnapshot?: (dataUrl: string) => void;
 }
 
 export default function Twin3D({
@@ -173,6 +175,7 @@ export default function Twin3D({
   spec = null,
   placing = null,
   onPlace,
+  onSnapshot,
 }: Twin3DProps) {
   const view = VIEWS[twin];
   const colors = useThemeColors();
@@ -194,7 +197,7 @@ export default function Twin3D({
   const Model = view.model;
   const body =
     twin === 'generated' && spec ? (
-      <GeneratedModel machineId={machineId} spec={spec} parts={parts} showLabels={showLabels && !compact} placing={placing} onPlace={onPlace} />
+      <GeneratedModel machineId={machineId} spec={spec} parts={parts} showLabels={showLabels && !compact} placing={placing} onPlace={onPlace} onSnapshot={compact ? undefined : onSnapshot} />
     ) : (
       <Model />
     );

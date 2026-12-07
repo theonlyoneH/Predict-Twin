@@ -274,7 +274,7 @@ export interface TwinSpec {
   version: 1;
   parts_mode: 'auto' | 'custom';
   parts: TwinPartSpec[];
-  model: { file: string; source: string; label: string; bytes: number; createdAt: string } | null;
+  model: { file: string; source: string; label: string; bytes: number; createdAt: string; thumb?: string | null } | null;
   updatedAt: string;
 }
 

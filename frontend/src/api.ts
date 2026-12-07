@@ -76,6 +76,8 @@ export const api = {
   saveTwinParts: (id: number, parts: TwinPartSpec[]) => request<TwinInfo>(`/machines/${id}/twin`, { method: 'PUT', body: JSON.stringify({ parts }) }),
   twinAuto: (id: number) => request<TwinInfo>(`/machines/${id}/twin/auto`, { method: 'POST' }),
   twinUse: (id: number, twin: 'generated' | 'builtin') => request<TwinInfo>(`/machines/${id}/twin/use`, { method: 'POST', body: JSON.stringify({ twin }) }),
+  saveTwinThumbnail: (id: number, image: string) =>
+    request<TwinInfo>(`/machines/${id}/twin/thumbnail`, { method: 'POST', body: JSON.stringify({ image }) }),
   deleteTwinModel: (id: number) => request<TwinInfo>(`/machines/${id}/twin/model`, { method: 'DELETE' }),
   generateTwin: (id: number, body: { prompt?: string; image?: string; generator: 'local' | 'meshy' }) =>
     request<TwinInfo>(`/machines/${id}/twin/generate`, { method: 'POST', body: JSON.stringify(body) }),

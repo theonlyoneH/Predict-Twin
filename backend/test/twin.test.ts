@@ -129,9 +129,16 @@ describe('local GPU generator', () => {
     expect(seen).toContain(40);
   });
 
-  it('needs a photo and reports failures', async () => {
+  it('text only -> job with the prompt', async () => {
+    const { f, urls } = fake([{ state: 'done' }]);
+    const out = await generateWithLocal({ prompt: 'centrifugal pump with motor' }, opts(f), () => {});
+    expect(out.equals(glb)).toBe(true);
+    expect(urls[0]).toBe('http://gpu:8100/jobs');
+  });
+
+  it('needs a photo or a description and reports failures', async () => {
     const { f } = fake([{ state: 'failed', message: 'Out of GPU memory' }]);
-    await expect(generateWithLocal({ prompt: 'pump' }, opts(f), () => {})).rejects.toThrow(/photo/);
+    await expect(generateWithLocal({ prompt: '  ' }, opts(f), () => {})).rejects.toThrow(/describe the machine or add a photo/);
     await expect(generateWithLocal({ image: 'data:image/png;base64,AA' }, opts(f), () => {})).rejects.toThrow(/GPU memory/);
   });
 

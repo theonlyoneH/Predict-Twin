@@ -1,6 +1,8 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import type { HealthResult, LiveReading, MachineConfig, MachineStatus } from '../types';
+import { useAuth } from '../auth';
 import { hasSimSwitches, SimSwitches } from './SimSwitches';
+import { snapshotSaver } from './twin3d/snapshot';
 import { buildParts, featureLabel, HAS_3D, LEVEL_TEXT, LEVEL_VAR, twinKind, type Level } from './twin3d/parts';
 
 const Twin3D = lazy(() => import('./twin3d/Twin3D'));
@@ -27,6 +29,7 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
   const values = reading?.values ?? {};
   const scored = !scorerDown && !!health;
   const spec = config?.twinSpec ?? null;
+  const { can } = useAuth();
   const twin = twinKind(config?.twin, spec);
   const parts = useMemo(() => buildParts({ twin, sensors, values, health, scored, spec }), [twin, sensors, values, health, scored, spec]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
                 resetKey={resetKey}
                 machineId={config?.id}
                 spec={spec}
+                onSnapshot={snapshotSaver(config?.id, spec, can('admin'))}
               />
             </Suspense>
             {waiting && <div className="twin3d-badge">{scorerDown ? 'Scoring unavailable' : 'Waiting for the first health score…'}</div>}

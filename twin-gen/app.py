@@ -3,13 +3,18 @@ Local, free 3D generator for Predict-Twin digital twins (photo -> 3D model on yo
 
 Runs Tencent Hunyuan3D-2mini (shape only, ~6 GB VRAM) behind a small job API the backend polls:
 
-    GET  /health                -> {ok, gpu, vram_gb, loaded, busy}
-    POST /jobs  {image, prompt} -> {id}          image: data:image/...;base64,...
+    GET  /health                -> {ok, gpu, vram_gb, loaded, busy, inputs: ["image", "text"]}
+    POST /jobs  {image, prompt} -> {id}          image: data:image/...;base64,...  (or only a prompt: text -> 3D)
     GET  /jobs/{id}             -> {state: queued|running|done|failed, progress 0-100, message}
     GET  /jobs/{id}/model.glb   -> the model (binary glTF)
 
 One GPU worker; jobs run one at a time. The model is downloaded from Hugging Face on first use
 (~3.8 GB, cached) and stays loaded.
+
+Text -> 3D (no photo): a text-to-image model (default stabilityai/sd-turbo, ~2.5 GB fp16, 4 steps, downloaded on the
+first text job) first paints a product-style picture of the machine on a plain background; that picture then goes
+through the same photo -> 3D path. The image model is moved back to the CPU before the shape model runs, so both fit
+in 8 GB of VRAM. TWIN_GEN_T2I_MODEL changes it (any diffusers text-to-image model id); check its licence.
 
     npm run twin-gen            (from the repo root)   or   .venv/Scripts/python -m uvicorn app:app --port 8100
 """
@@ -37,6 +42,13 @@ STEPS = int(os.environ.get("TWIN_GEN_STEPS", "30"))
 OCTREE = int(os.environ.get("TWIN_GEN_OCTREE", "256"))  # 256 is lighter; 380 = finer detail, more VRAM
 MAX_FACES = int(os.environ.get("TWIN_GEN_MAX_FACES", "40000"))
 KEEP_JOBS = 20
+T2I_MODEL = os.environ.get("TWIN_GEN_T2I_MODEL", "stabilityai/sd-turbo")
+T2I_STEPS = int(os.environ.get("TWIN_GEN_T2I_STEPS", "4"))
+T2I_STYLE = (
+    "{prompt}, single industrial machine, whole object in view, centered, three-quarter view, product photo, "
+    "plain white background, soft studio lighting, high detail"
+)
+T2I_NEGATIVE = "people, hands, text, watermark, cropped, multiple objects, busy background, blurry"
 
 app = FastAPI(title="Predict-Twin local 3D generator")
 
@@ -44,11 +56,13 @@ app = FastAPI(title="Predict-Twin local 3D generator")
 @dataclass
 class Job:
     id: str
-    image: Image.Image
+    image: Image.Image | None
+    prompt: str | None = None
     state: str = "queued"
     progress: int = 0
     message: str = "Queued"
     glb: bytes | None = None
+    preview: Image.Image | None = None  # text jobs: the generated picture
     created: float = field(default_factory=time.time)
 
 
@@ -56,6 +70,7 @@ jobs: dict[str, Job] = {}
 work: "queue.Queue[Job]" = queue.Queue()
 _pipeline = None
 _rembg = None
+_t2i = None
 _busy = False
 
 
@@ -115,6 +130,37 @@ def _load():
     return _pipeline, _rembg
 
 
+def _text_to_image(prompt: str) -> Image.Image:
+    """Paint the machine from its description (text -> 3D). Loaded on first use, kept on the CPU between jobs."""
+    global _t2i
+    from diffusers import AutoPipelineForText2Image
+
+    if _t2i is None:
+        try:
+            _t2i = AutoPipelineForText2Image.from_pretrained(T2I_MODEL, torch_dtype=torch.float16, variant="fp16")
+        except (OSError, ValueError):  # model without an fp16 variant
+            _t2i = AutoPipelineForText2Image.from_pretrained(T2I_MODEL, torch_dtype=torch.float16)
+        _t2i.set_progress_bar_config(disable=True)
+    turbo = "turbo" in T2I_MODEL.lower()
+    try:
+        _t2i.to("cuda")
+        with torch.inference_mode():
+            out = _t2i(
+                prompt=T2I_STYLE.format(prompt=prompt.strip()),
+                negative_prompt=None if turbo else T2I_NEGATIVE,
+                num_inference_steps=T2I_STEPS,
+                guidance_scale=0.0 if turbo else 6.0,
+                height=512,
+                width=512,
+                generator=torch.Generator("cuda").manual_seed(1234),
+            )
+        return out.images[0]
+    finally:
+        # free the VRAM for the shape model
+        _t2i.to("cpu")
+        torch.cuda.empty_cache()
+
+
 def _postprocess(mesh):
     from hy3dgen.shapegen.postprocessors import DegenerateFaceRemover, FaceReducer, FloaterRemover
 
@@ -140,11 +186,15 @@ def _run(job: Job) -> None:
     global _busy
     _busy = True
     try:
-        job.state, job.progress, job.message = "running", 3, "Loading the model on the GPU (first run downloads ~3.8 GB)…"
+        img = job.image
+        if img is None:
+            job.state, job.progress, job.message = "running", 2, "Painting the machine from your description (first time downloads ~2.5 GB)…"
+            img = _text_to_image(job.prompt or "")
+            job.preview = img
+        job.state, job.progress, job.message = "running", 8, "Loading the model on the GPU (first run downloads ~3.8 GB)…"
         pipeline, rembg = _load()
 
         job.progress, job.message = 12, "Removing the background…"
-        img = job.image
         if img.mode != "RGBA" or img.getextrema()[3][0] == 255:  # no real transparency
             img = rembg(img.convert("RGB"))
 
@@ -212,7 +262,8 @@ def health():
         "loaded": _pipeline is not None,
         "busy": _busy,
         "queued": work.qsize(),
-        "inputs": ["image"],
+        "inputs": ["image", "text"],
+        "text_model": T2I_MODEL,
         "model": f"{MODEL_REPO}/{MODEL_SUBFOLDER}",
     }
 
@@ -221,9 +272,10 @@ def health():
 def create_job(body: JobIn):
     if not torch.cuda.is_available():
         raise HTTPException(503, "no CUDA GPU available to this service")
-    if not body.image:
-        raise HTTPException(400, "the local generator works from a photo: add a photo of the machine")
-    job = Job(id=uuid.uuid4().hex, image=_decode_image(body.image))
+    prompt = (body.prompt or "").strip()[:500]
+    if not body.image and not prompt:
+        raise HTTPException(400, "describe the machine or add a photo")
+    job = Job(id=uuid.uuid4().hex, image=_decode_image(body.image) if body.image else None, prompt=prompt or None)
     for old in sorted(jobs.values(), key=lambda j: j.created)[:-KEEP_JOBS]:
         jobs.pop(old.id, None)
     jobs[job.id] = job
@@ -243,6 +295,17 @@ def get_job(job_id: str):
     j = _job(job_id)
     ahead = sum(1 for x in list(work.queue) if x.created < j.created) if j.state == "queued" else 0
     return {"id": j.id, "state": j.state, "progress": j.progress, "message": j.message if j.state != "queued" else f"Queued ({ahead} ahead)"}
+
+
+@app.get("/jobs/{job_id}/preview.png")
+def get_preview(job_id: str):
+    """Text jobs: the picture the 3D model was made from."""
+    j = _job(job_id)
+    if j.preview is None:
+        raise HTTPException(404, "no generated picture for this job")
+    buf = io.BytesIO()
+    j.preview.save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png")
 
 
 @app.get("/jobs/{job_id}/model.glb")

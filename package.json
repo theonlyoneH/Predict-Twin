@@ -7,7 +7,7 @@
     "stack": "docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build",
     "stack:down": "docker compose -f docker-compose.yml -f docker-compose.app.yml down",
     "stack:logs": "docker compose -f docker-compose.yml -f docker-compose.app.yml logs -f --tail 50",
-    "dev": "concurrently -k -n motor,pi,dev,api,ml,web -c cyan,blue,gray,green,magenta,yellow \"npm --prefix simulator run dev\" \"npm --prefix pi-agent run simulate\" \"npm --prefix simulator run sim:devices\" \"npm --prefix backend run dev\" \"npm run scorer\" \"npm --prefix frontend run dev\"",
+    "dev": "node scripts/dev.mjs",
     "scorer": "node scripts/py.mjs -m uvicorn service.app:app --port 8000",
     "test": "npm --prefix simulator test && npm --prefix backend test && npm --prefix pi-agent test && node scripts/py.mjs -m pytest -q",
     "smoke": "cd backend && npx tsx ../scripts/smoke.ts",

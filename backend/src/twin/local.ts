@@ -39,7 +39,7 @@ export async function generateWithLocal(input: GeneratorInput, opts: LocalOption
   const base = opts.url.replace(/\/$/, '');
   const f = opts.fetchImpl ?? fetch;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  if (!input.image?.startsWith('data:image/')) throw new Error('the local generator works from a photo: add a photo of the machine');
+  if (!input.image?.startsWith('data:image/') && !input.prompt?.trim()) throw new Error('describe the machine or add a photo');
 
   onProgress({ progress: 0, message: 'Sending the photo to your GPU…' });
   let res: Response;

@@ -10,6 +10,8 @@ import { api } from '../api';
 import type { MachineConfig, TwinInfo, TwinPartKind, TwinPartSpec } from '../types';
 import { Button, Segmented, Skeleton, useConfirm } from './ui';
 import { buildParts } from './twin3d/parts';
+import { snapshotSaver } from './twin3d/snapshot';
+import { useAuth } from '../auth';
 
 const Twin3D = lazy(() => import('./twin3d/Twin3D'));
 
@@ -70,6 +72,7 @@ const newId = (name: string, taken: Set<string>) => {
 export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onChanged: () => void }) {
   const confirm = useConfirm();
   const [info, setInfo] = useState<TwinInfo | null>(null);
+  const { can } = useAuth();
   const [draft, setDraft] = useState<TwinPartSpec[]>([]);
   const [dirty, setDirty] = useState(false);
   const [tab, setTab] = useState<Source>('auto');
@@ -154,6 +157,8 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
 
   const generated = info.twin === 'generated' && !!info.spec;
   const hasModel = !!info.spec?.model;
+  /** The local generator also accepts a description alone (text -> picture -> 3D). */
+  const localText = !!info?.generators.local?.inputs?.includes('text');
   const builtinAvailable = !!info.builtin && info.builtin in BUILTIN_LABEL;
 
   if (!generated) {
@@ -312,8 +317,10 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
             {gen === 'local' &&
               (info.generators.local ? (
                 <p className="small">
-                  ✓ Running on <strong>{info.generators.local.gpu}</strong> with Hunyuan3D-2mini: free and unlimited. Add a clear photo of the machine
-                  (one object, plain background is best). The model comes out as a clean grey shape; the twin colours it by part state.
+                  ✓ Running on <strong>{info.generators.local.gpu}</strong> with Hunyuan3D-2mini: free and unlimited. A clear photo of the machine
+                  (one object, plain background) gives the most faithful shape
+                  {localText ? '; without a photo, the description is first painted into a picture on your GPU (text → 3D)' : ''}. The model comes
+                  out as a clean grey shape; the twin colours it by part state.
                   {info.generators.local.busy && <span className="muted"> The GPU is busy with another model; yours will queue.</span>}
                 </p>
               ) : (
@@ -328,9 +335,9 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
                 the backend, or use your GPU for free.
               </div>
             )}
-            {gen === 'meshy' && (
+            {(gen === 'meshy' || localText) && (
               <label className="field">
-                <span>Describe the machine</span>
+                <span>{gen === 'local' ? 'Describe the machine (used when there is no photo)' : 'Describe the machine'}</span>
                 <textarea rows={2} maxLength={700} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="e.g. centrifugal water pump with blue electric motor on a steel base" />
               </label>
             )}
@@ -346,7 +353,7 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
                     e.target.value = '';
                   }}
                 />
-                <span>{photo ? 'Change photo' : gen === 'local' ? 'Choose a photo…' : 'Add a photo (optional)'}</span>
+                <span>{photo ? 'Change photo' : gen === 'local' && !localText ? 'Choose a photo…' : 'Add a photo (optional)'}</span>
               </label>
               {photo && (
                 <span className="photo-chip small">
@@ -359,13 +366,13 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
             </div>
             <p className="muted small">
               {gen === 'local'
-                ? 'Takes about 1-3 minutes on a laptop GPU (the very first run also downloads the model, ~3.8 GB).'
+                ? `Takes about 1-3 minutes on a laptop GPU (the very first run also downloads the model, ~3.8 GB${localText ? '; the first text-only run another ~2.5 GB' : ''}).`
                 : 'A photo gives the most faithful shape; the text then only guides the texture. Takes 1-5 minutes and uses Meshy credits.'}
             </p>
             <div className="row-actions start">
               <Button
                 variant="primary"
-                disabled={busy || running || (gen === 'local' ? !info.generators.local || !photo : !info.generators.meshy || (!prompt.trim() && !photo))}
+                disabled={busy || running || (gen === 'local' ? !info.generators.local || (!photo && !(localText && prompt.trim())) : !info.generators.meshy || (!prompt.trim() && !photo))}
                 onClick={generate}
               >
                 {running ? 'Generating…' : hasModel ? 'Generate a new model' : 'Generate 3D model'}
@@ -402,6 +409,7 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
                 onSelect={setSelected}
                 placing={placing}
                 onPlace={onPlace}
+                onSnapshot={snapshotSaver(config.id, info?.spec, can('admin'), (t) => setInfo((cur) => (cur ? { ...cur, spec: cur.spec && t.spec ? { ...cur.spec, model: t.spec.model } : cur.spec } : cur)))}
               />
             )}
           </Suspense>

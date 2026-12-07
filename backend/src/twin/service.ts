@@ -96,6 +96,35 @@ export class TwinService {
     return spec;
   }
 
+  /** Store a rendered preview of the current model (PNG or WebP data URL, max 400 kB) for the fleet cards. */
+  async saveThumbnail(machineId: number, dataUrl: unknown): Promise<TwinSpec> {
+    const m = await getMachineConfig(machineId);
+    if (!m?.twinSpec?.model) throw new HttpError(409, 'this twin has no 3D model');
+    const match = typeof dataUrl === 'string' ? /^data:image\/(png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl) : null;
+    if (!match) throw new ValidationError('send the preview as a PNG or WebP data URL');
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length > 400_000) throw new ValidationError('preview too large (max 400 kB)');
+    const isPng = buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const isWebp = buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP';
+    if (!(match[1] === 'png' ? isPng : isWebp)) throw new ValidationError('the preview is not a valid image');
+    const model = m.twinSpec.model;
+    // named after the model file: a new model (whose attach deletes every other file) needs a new preview
+    const thumb = `thumb-${model.file.replace(/\.glb$/, '')}.${match[1]}`;
+    await mkdir(this.dir(machineId), { recursive: true });
+    await writeFile(join(this.dir(machineId), thumb), buf);
+    const spec: TwinSpec = { ...m.twinSpec, model: { ...model, thumb } };
+    await saveTwin(machineId, m.twin, spec);
+    this.onChanged(machineId);
+    return spec;
+  }
+
+  thumbnailPath(m: MachineConfig): string | null {
+    const f = m.twinSpec?.model?.thumb;
+    if (!f || !/^thumb-[\w.-]+\.(png|webp)$/.test(f)) return null;
+    const p = join(this.dir(m.id), f);
+    return existsSync(p) ? p : null;
+  }
+
   async removeModel(machineId: number): Promise<void> {
     const m = await getMachineConfig(machineId);
     if (!m?.twinSpec) return;
@@ -115,7 +144,6 @@ export class TwinService {
   /** Start a text/image-to-3D job; the model is attached when it finishes. */
   startGeneration(machineId: number, input: GeneratorInput, generator: 'local' | 'meshy'): TwinJob {
     if (generator === 'meshy' && !config.meshyApiKey) throw new HttpError(501, 'Meshy is not configured: set MESHY_API_KEY in backend/.env');
-    if (generator === 'local' && !input.image) throw new ValidationError('the local generator works from a photo: add a photo of the machine');
     if (this.jobs.get(machineId)?.state === 'running') throw new HttpError(409, 'a model is already being generated for this machine');
     const label = input.prompt?.trim() || 'photo';
     const job: TwinJob = { state: 'running', generator, label, progress: 0, message: 'Starting…', startedAt: new Date().toISOString() };
@@ -210,6 +238,25 @@ export class TwinService {
         if (!p) throw new HttpError(404, 'this twin has no 3D model');
         res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         res.type('model/gltf-binary').sendFile(p);
+      }),
+    );
+
+    router.post(
+      '/:id/twin/thumbnail',
+      wrap(async (req, res) => {
+        const m = await cfg(res);
+        await this.saveThumbnail(m.id, req.body?.image);
+        res.json(await view((await getMachineConfig(m.id))!));
+      }),
+    );
+
+    router.get(
+      '/:id/twin/thumbnail',
+      wrap(async (_req, res) => {
+        const p = this.thumbnailPath(await cfg(res));
+        if (!p) throw new HttpError(404, 'no preview yet');
+        res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+        res.sendFile(p);
       }),
     );
 

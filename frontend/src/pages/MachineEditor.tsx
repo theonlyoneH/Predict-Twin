@@ -1,13 +1,15 @@
 /**
  * Add-machine wizard (/machines/new) and machine editor (/machines/:id/edit).
- * Steps: 1 Type -> 2 Name & connection -> 3 Sensors -> 4 Review.
+ * Steps: 1 Type -> 2 Name & connection -> 3 Sensors -> 4 Review -> (new machines) 5 Digital twin (optional:
+ * check the auto-generated twin, upload a .glb or generate one from a photo; the machine already exists here).
  */
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { IconCheck, IconChevronRight, IconChip, IconPlus, IconPump, IconSearch, IconSensor, IconX } from '../components/icons';
 import { PageHeader } from '../components/Shell';
 import { Button, EmptyState, Skeleton } from '../components/ui';
+const TwinBuilder = lazy(() => import('../components/TwinBuilder').then((m) => ({ default: m.TwinBuilder })));
 import { useConnections, useFleet, useProfiles } from '../hooks/useData';
 import type { BrowseNode, Connection, ConnectionKind, MachineConfig, Profile, SensorConfig } from '../types';
 
@@ -59,6 +61,8 @@ export function MachineEditor() {
 
   const [step, setStep] = useState(editId ? 2 : 1);
   const [existing, setExisting] = useState<MachineConfig | null>(null);
+  /** The machine just created (step 5). */
+  const [created, setCreated] = useState<MachineConfig | null>(null);
   const [profileId, setProfileId] = useState<string>('');
   const [name, setName] = useState('');
   const [location, setLocation] = useState('');
@@ -158,7 +162,12 @@ export function MachineEditor() {
     try {
       const m = editId ? await api.updateMachine(editId, body) : await api.createMachine(body);
       reloadFleet();
-      nav(`/machines/${m.id}${editId ? '/settings' : ''}`);
+      if (editId) nav(`/machines/${m.id}/settings`);
+      else {
+        setCreated(m);
+        setBusy(false);
+        setStep(5);
+      }
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -167,7 +176,7 @@ export function MachineEditor() {
 
   if (!profiles || !connections || (editId && !existing && !error)) return <Skeleton height={400} />;
 
-  const steps = ['Type', 'Name & connection', 'Sensors', 'Review'];
+  const steps = editId ? ['Type', 'Name & connection', 'Sensors', 'Review'] : ['Type', 'Name & connection', 'Sensors', 'Review', 'Digital twin'];
   return (
     <>
       <PageHeader
@@ -324,6 +333,26 @@ export function MachineEditor() {
             </Button>
           </div>
         </section>
+      )}
+
+      {step === 5 && created && (
+        <div className="stack">
+          <div className="banner banner-ok" role="status">
+            ✓ {created.name} was created and is being read. Optional last step: check its 3D twin. Each part lights up from
+            its own sensors; you can upload a 3D model or make one from a photo, or skip this and do it later in Settings.
+          </div>
+          <Suspense fallback={<Skeleton height={360} />}>
+            <TwinBuilder config={created} onChanged={() => void api.machineConfig(created.id).then(setCreated).catch(() => undefined)} />
+          </Suspense>
+          <div className="form-actions">
+            <Button variant="ghost" onClick={() => nav(`/machines/${created.id}`)}>
+              Skip for now
+            </Button>
+            <Button variant="primary" onClick={() => nav(`/machines/${created.id}`)}>
+              Finish
+            </Button>
+          </div>
+        </div>
       )}
     </>
   );

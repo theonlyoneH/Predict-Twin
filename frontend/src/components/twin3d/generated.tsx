@@ -8,7 +8,7 @@
  *    its state. In placing mode a click on the model sets the part's anchor (and links the mesh clicked).
  */
 import { Html, useGLTF } from '@react-three/drei';
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Component, Suspense, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import * as THREE from 'three';
 import type { TwinPartKind, TwinSpec } from '../../types';
@@ -26,6 +26,8 @@ export interface GeneratedProps {
   /** Part being placed: the next click on the model sets its anchor. */
   placing?: string | null;
   onPlace?: (partId: string, anchor: [number, number, number], node: string | null) => void;
+  /** Called once with a small WebP/PNG preview after the 3D model has rendered (fleet-card thumbnail). */
+  onSnapshot?: (dataUrl: string) => void;
 }
 
 export function GeneratedModel(props: GeneratedProps) {
@@ -234,6 +236,41 @@ function ProceduralTwin({ spec, parts, showLabels }: GeneratedProps) {
   );
 }
 
+// ---- preview snapshot -----------------------------------------------------------------------------
+
+/**
+ * After the model has been on screen for ~40 frames (textures decoded, environment lit), render one frame and read
+ * the canvas right away (works without preserveDrawingBuffer), crop to the card's 2.4:1 shape and scale it down.
+ */
+function useSnapshot(onSnapshot?: (dataUrl: string) => void) {
+  const { gl, scene, camera } = useThree();
+  const frames = useRef(0);
+  const done = useRef(false);
+  useFrame(() => {
+    if (!onSnapshot || done.current || ++frames.current < 40) return;
+    done.current = true;
+    try {
+      gl.render(scene, camera);
+      const src = gl.domElement;
+      const W = 480;
+      const H = 200;
+      const out = document.createElement('canvas');
+      out.width = W;
+      out.height = H;
+      const ctx = out.getContext('2d');
+      if (!ctx) return;
+      const k = Math.min(src.width / W, src.height / H);
+      const sw = W * k;
+      const sh = H * k;
+      ctx.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, 0, 0, W, H);
+      const webp = out.toDataURL('image/webp', 0.82);
+      onSnapshot(webp.startsWith('data:image/webp') ? webp : out.toDataURL('image/png'));
+    } catch (err) {
+      console.warn('[twin] preview snapshot failed', err);
+    }
+  });
+}
+
 // ---- 3D model twin -----------------------------------------------------------------------------
 
 interface Fitted {
@@ -286,10 +323,11 @@ function defaultAnchor(i: number, n: number, size: THREE.Vector3): [number, numb
   return [Math.cos(a) * r, size.y * (0.35 + 0.3 * (i % 2)), Math.sin(a) * r];
 }
 
-function GlbTwin({ spec, parts, showLabels, placing, onPlace, url }: GeneratedProps & { url: string }) {
+function GlbTwin({ spec, parts, showLabels, placing, onPlace, onSnapshot, url }: GeneratedProps & { url: string }) {
   const c = useTwin();
   const wrap = useRef<THREE.Group>(null);
   const fitted = useFitted(url);
+  useSnapshot(onSnapshot);
   const byId = new Map(parts.map((p) => [p.id, p]));
   const nodePart = useMemo(() => {
     const m = new Map<string, string>();

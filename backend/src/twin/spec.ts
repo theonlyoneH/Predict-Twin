@@ -34,6 +34,8 @@ export interface TwinModelRef {
   label: string;
   bytes: number;
   createdAt: string;
+  /** Small rendered preview (fleet cards), captured by the UI the first time the model is shown. */
+  thumb?: string | null;
 }
 
 export interface TwinSpec {

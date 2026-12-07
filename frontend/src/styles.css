@@ -2944,3 +2944,48 @@ body[data-role='operator'] .admin-only {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+
+/* fleet card: stored preview of an uploaded / generated 3D model, with live part states */
+.fleet-thumb-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.thumb-parts {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.thumb-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 48%;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: color-mix(in srgb, var(--page) 80%, transparent);
+  color: var(--text-2);
+}
+.thumb-part i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-2);
+}
+.thumb-part.lvl-none i {
+  opacity: 0.45;
+}
+.thumb-part.lvl-good i { background: var(--good); }
+.thumb-part.lvl-warning i { background: var(--warning); }
+.thumb-part.lvl-critical i { background: var(--critical); }
