@@ -36,7 +36,7 @@ Other data sources (one driver per connection, any sensor set per machine):
   any Modbus TCP / ifm IoT Core device     ──────────▶   ┘   (new machines: learn baseline → Train → scored)
 ```
 
-## Status: Phase 2 + 2B + 3D twins done (v0.8)
+## Status: v1.0 (Phase 3 done)
 
 | Item | Status |
 |---|---|
@@ -54,7 +54,12 @@ Other data sources (one driver per connection, any sensor set per machine):
 | **Phase 2B:** Raspberry Pi 4B agent + load-aware model | ✅ |
 | **v0.8:** interactive 3D twins (motor, Pi 4B, sensor PCB, laser sensor), device emulator with fault switches (replaces the ifm emulator) | ✅ |
 | **v0.8:** auto-generated twins from any sensor list, `.glb` upload, photo → 3D on your own GPU (`twin-gen`), optional Meshy API | ✅ |
-| Auth, OPC UA security, Dockerfiles, CI, RUL model, ONNX, email/SMS | ⏳ Phase 3 |
+| **v1.0:** login with viewer / operator / admin roles (API + WebSocket), OPC UA Sign/SignAndEncrypt + user login | ✅ |
+| **v1.0:** remaining useful life with an 80 % range (`ml/predict_twin_ml/rul.py`), evaluated in `eval_v2.md` | ✅ |
+| **v1.0:** email (SMTP) and SMS (Twilio) alerts next to the webhook | ✅ |
+| **v1.0:** Dockerfiles for every service, `npm run stack`, GitHub Actions CI with an end-to-end run | ✅ |
+| **v1.0:** text → 3D on your GPU, twin step in the add-machine wizard, light fleet previews | ✅ |
+| ONNX scoring in Node | ✗ not planned: see [REPORT.md](REPORT.md) §8 |
 
 ## Prerequisites
 
@@ -74,8 +79,29 @@ npm run db      # Postgres in Docker (schema + M1 created on first start; the ba
 npm run dev     # motor simulator, simulated Pi, PCB/laser emulator, backend, scorer, frontend  ->  http://localhost:5173
 npm run setup   # once, with the stack running: adds PI1, PCB1, LASER1 (removes the old M2/M3/LIDAR1/ifm demo machines)
 npm test        # vitest (simulator, backend, pi-agent) + pytest (ml)
-npm run smoke   # end-to-end check against the running stack (~7 min)
+npm run smoke   # end-to-end check against the running stack (~7 min); with login on: PT_PASSWORD=... npm run smoke
 ```
+
+**Whole stack in Docker** (no Node/Python needed on the machine):
+
+```bash
+cp .env.example .env    # set AUTH_ADMIN_PASSWORD (and optionally operator/viewer passwords, SMTP, Twilio)
+npm run stack           # builds and starts Postgres, simulators, Pi agent, scorer, backend, nginx + UI
+                        # -> http://localhost:8080 (log in as admin); npm run stack:logs / stack:down
+```
+
+The photo/text → 3D generator needs the host GPU and stays outside Docker (`npm run twin-gen`).
+
+## Security
+
+* **Login** is on as soon as `AUTH_ADMIN_PASSWORD` is set (Docker requires it). Roles: **viewer** (read), **operator**
+  (+ control machines, acknowledge/resolve alerts), **admin** (+ add/edit machines and connections, train, twins).
+  Sessions are signed HttpOnly SameSite cookies; scripts get a Bearer token from `POST /api/auth/login`. The API and the
+  WebSocket refuse requests without a session; 5 failed logins lock the address out for 30 s and up to 15 min.
+* **OPC UA:** each connection can use **Sign** or **Sign & encrypt** (Basic256Sha256, Aes128_Sha256_RsaOaep,
+  Aes256_Sha256_RsaPss) and a user name/password (never returned by the API). The simulators, device emulator and Pi
+  agent accept `OPCUA_ALLOW_INSECURE=false` (no unencrypted sessions) and `OPCUA_USER` / `OPCUA_PASSWORD`.
+* Not included: HTTPS (put a TLS reverse proxy in front of nginx), users in a database / SSO.
 
 Port 5432 taken by a local Postgres? `echo PG_PORT=5433 > .env`, then set `DATABASE_URL` in `backend/.env` and
 `DATABASE_URL_PY` in `ml/.env` to port 5433.
@@ -177,16 +203,21 @@ API: `GET/PUT /api/machines/:id/twin`, `POST …/twin/auto`, `POST …/twin/use`
 | backend | `PORT` | 4000 | REST + WebSocket |
 | | `DATABASE_URL` | `postgres://predict:predict@localhost:5432/predict_twin` | |
 | | `MIGRATE_ON_START` | true | apply `db/migrations` on start (`npm run migrate` does it by hand) |
-| | `OPCUA_ENDPOINT` | `opc.tcp://localhost:4840/UA/PredictTwin` | |
 | | `INGEST_FLUSH_MS` | 1500 | bulk-insert period |
 | | `SCORER_URL` | `http://localhost:8000` | scoring service |
 | | `SCORE_INTERVAL_MS` / `SCORE_WINDOW_S` / `SCORE_MIN_ROWS` / `SCORE_TIMEOUT_MS` | 5000 / 300 / 30 / 4000 | scoring loop |
 | | `TWIN_GEN_URL` | `http://localhost:8100` | local photo → 3D generator (`npm run twin-gen`) |
 | | `MESHY_API_KEY` | — | enables *Generate with AI* for twins (text/photo → 3D via Meshy) |
 | | `TWIN_DIR` / `TWIN_MAX_MB` | `backend/data/twins` / 60 | where twin models are stored, upload limit |
+| | `AUTH_ADMIN_PASSWORD` / `AUTH_OPERATOR_PASSWORD` / `AUTH_VIEWER_PASSWORD` | — | login (off while no admin password is set) |
+| | `AUTH_SECRET` / `AUTH_SESSION_HOURS` | random / 12 | session signing key (set it so sessions survive restarts) |
+| | `OPCUA_SECURITY_MODE` / `OPCUA_SECURITY_POLICY` / `OPCUA_USER` / `OPCUA_PASSWORD` | None / Basic256Sha256 / – | OPC UA defaults; each connection can override them |
 | | `ALERT_WEBHOOK_URL` | — | optional: receives a JSON POST per raised alert |
+| | `SMTP_URL` / `ALERT_EMAIL_TO` / `ALERT_EMAIL_MIN_SEVERITY` | — / — / warning | email alerts |
+| | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM` / `ALERT_SMS_TO` | — | SMS alerts (critical by default) |
+| | `ALERT_NOTIFY_COOLDOWN_MIN` | 15 | no repeat of the same alert within this time |
 | pi-agent | `MACHINE` / `PORT` / `SIMULATE` | PI1 / 4840 (4842 simulated) / – | see pi-agent/README.md |
-| ifm emulator | `MODBUS_PORT` / `IOTCORE_PORT` / `MINUTES_TO_FAILURE` | 5020 / 8081 / 6 | |
+| simulators, Pi agent | `OPCUA_ALLOW_INSECURE` / `OPCUA_USER` / `OPCUA_PASSWORD` / `OPCUA_AUTO_ACCEPT_CERTS` | true / – / – / true | OPC UA server security |
 | ml | `MODEL_PATH` | `models/model_v2.joblib` | fallback model (per machine: `models/<name>_v2.joblib`; else v1) |
 | | `DATABASE_URL_PY` | `postgresql+psycopg2://…:5432/predict_twin` | for `generate_dataset.py --source db` |
 | | `BACKEND_URL` | `http://localhost:4000` | for `collect.py` |
@@ -217,12 +248,13 @@ temp = 55 + 25·w^1.5   vib = 1.8 + 6·w²   curr = 12 + 3.5·w   rpm = 1480 −
 
 | Method | Path | Notes |
 |---|---|---|
+| POST | `/api/auth/login` `{username, password}` · `/api/auth/logout` · GET `/api/auth/me` | session cookie + Bearer token; every other route needs a session when auth is on (role per route: GET = viewer, control/ack = operator, rest = admin) |
 | GET | `/api/status` | OPC connection, per-machine status, scorer `up`/`down` |
 | GET | `/api/fleet` | per machine: availability, mode, latest reading, latest health, open-alert count + highest severity |
 | GET | `/api/machines` | machines + live status |
 | GET | `/api/machines/:id/readings?from&to&limit&bucket` | raw, or downsampled with `bucket` ∈ 1s, 5s, 10s, 30s, 1m, 5m, 15m |
 | GET | `/api/machines/:id/latest` | newest reading |
-| GET | `/api/machines/:id/health/latest` | newest health row |
+| GET | `/api/machines/:id/health/latest` | newest health row (incl. `ttfRealS` = RUL estimate, `rulLowS` / `rulHighS` = 80 % range) |
 | GET | `/api/machines/:id/health?from&to&limit&bucket` | raw health rows, or buckets (avg/min health, max risk, any early warning) |
 | GET | `/api/machines/:id/alerts?from&to` | alerts overlapping the range (chart markers) |
 | POST | `/api/machines/:id/mode` · `/speed` · `/reset` | simulator control (reset also resolves the machine's alerts) |
@@ -235,6 +267,7 @@ temp = 55 + 25·w^1.5   vib = 1.8 + 6·w²   curr = 12 + 3.5·w   rpm = 1480 −
 | GET | `/api/machines/:id/events` | timeline: resets, mode changes, connection changes, model trained, alerts |
 | GET | `/api/profiles` | machine templates |
 | GET/POST/PATCH/DELETE | `/api/connections` · POST `/api/connections/test` · GET `/api/connections/:id/browse?nodeId=` | data sources |
+| GET/PUT/POST/DELETE | `/api/machines/:id/twin` · `/twin/auto` · `/twin/use` · `/twin/model` · `/twin/generate` · `/twin/thumbnail` | digital twin: parts, 3D model upload/download, photo/text → 3D jobs, fleet preview |
 | WS | `/ws` | `reading`, `status`, `health`, `alert` messages, each with `machineId` |
 
 ### Alert rules
@@ -321,8 +354,11 @@ monotonically), but they raise 0.08-0.17 false alarms per hour on healthy data; 
   flatters per-sensor rules (smoothed 3σ rules are competitive here) and makes the linear TTF estimate look better than
   it would on real equipment.
 * **Below ~10-15 % wear the drift is inside sensor noise;** no detector sees it, and v2 health may dip a few % on noise.
-* **No security yet:** control endpoints have no auth, OPC UA runs with `SecurityMode.None`, CORS is open.
-* **One OPC UA server, three simulated machines.** No real PLC/hardware, no load testing.
+* **Remaining useful life needs a trend and a long history:** it is blank while a machine is healthy; at real speed the
+  5-minute scoring window holds no trend, so a plant deployment must feed it a longer, downsampled health history.
+* **Security gaps:** no HTTPS inside the stack (use a TLS proxy), users live in environment variables, OPC UA servers
+  trust new client certificates unless `OPCUA_AUTO_ACCEPT_CERTS=false`.
+* **Mostly emulated hardware:** only the Pi agent runs on real hardware. No real PLC, no load testing.
 
 ## Troubleshooting
 
@@ -333,7 +369,6 @@ monotonically), but they raise 0.08-0.17 false alarms per hour on healthy data; 
   on its own (`SYS_SCORER_DOWN` alert after 30 s).
 * node-opcua prints a few `BadNodeIdUnknown … read_operational_limits` lines after reconnecting. They are harmless.
 
-## Phase 3 (what is left)
+## Report
 
-Auth and OPC UA security, Dockerfiles for every service, CI, a proper remaining-useful-life model, ONNX scoring in
-Node, email/SMS notifications, a retraining pipeline, a real PLC connection, load testing and the final report.
+Method, results and limitations in one document: [REPORT.md](REPORT.md). Review script: [DEMO.md](DEMO.md).

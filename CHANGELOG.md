@@ -1,5 +1,38 @@
 # Changelog
 
+## v1.0 (Phase 3: security, deployment, RUL, notifications)
+
+### Added
+- **Login and roles** (`backend/src/auth.ts`): viewer / operator / admin from environment variables, signed HttpOnly
+  session cookie (Bearer token for scripts), role check on every `/api` route and on the WebSocket upgrade, lockout after
+  repeated failed logins, acknowledgements record the signed-in user. UI: login page, user chip, controls hidden per role.
+  Scripts (`smoke`, `setup`, `collect.py`, Pi experiment) sign in with `PT_USER` / `PT_PASSWORD`.
+- **OPC UA security:** per-connection Sign / SignAndEncrypt (Basic256Sha256, Aes128_Sha256_RsaOaep, Aes256_Sha256_RsaPss)
+  and user login, backend defaults from `OPCUA_*`; passwords masked in the API. Simulator, device emulator and Pi agent:
+  `OPCUA_ALLOW_INSECURE`, `OPCUA_USER` / `OPCUA_PASSWORD`, `OPCUA_AUTO_ACCEPT_CERTS`, own PKI folders.
+- **Notifications:** email (SMTP, nodemailer) and SMS (Twilio REST) next to the webhook, minimum severity per channel,
+  cooldown per machine + rule (`backend/src/alerts/notify.ts`).
+- **Remaining useful life** (`ml/predict_twin_ml/rul.py`): linear/quadratic wear trend since onset (AIC), 80 % range from
+  a block bootstrap and a split-conformal band; `/score` returns `rul_low_s` / `rul_high_s` / `rul_model`, migration 009
+  stores them, the machine overview shows "≈ 45 days (38-52)". `evaluate.py` reports RUL error, bias and coverage.
+- **Docker:** Dockerfiles for backend, scorer, simulator / device emulator, Pi agent and frontend (nginx, same-origin
+  proxy for `/api` and `/ws`); `docker-compose.app.yml`, `npm run stack`, one-shot `setup` container.
+- **CI:** GitHub Actions: typecheck + tests per package, frontend build, pytest, Docker stack + smoke test.
+- **Twins:** free **text → 3D** on the local GPU (SD-Turbo picture → Hunyuan3D shape), optional "Digital twin" step at
+  the end of the add-machine wizard, fleet cards show a stored preview of large `.glb` models, `npm run dev` starts
+  `twin-gen` when it is installed.
+- `REPORT.md` (final report), `DEMO.md` rewritten for v1.0.
+
+### Changed
+- CORS is closed by default (`CORS_ORIGINS` to allow other origins); the UI is same-origin.
+- `npm run setup` takes `DEMO_*_ENDPOINT` and corrects existing demo connections (Docker host names).
+- The overview KPI "Time to failure" is now "Remaining useful life" with its 80 % range.
+
+### Not done (by decision)
+- ONNX scoring in Node: the scoring is more than the forest (smoothing, isotonic calibration, Mahalanobis, RUL), so it
+  stays in the tested FastAPI service; see REPORT.md §8.
+
+
 ## v0.8-twins (3D digital twins and twin generation)
 
 ### Added

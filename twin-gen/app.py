@@ -161,12 +161,57 @@ def _text_to_image(prompt: str) -> Image.Image:
         torch.cuda.empty_cache()
 
 
+def _cluster_decimate(mesh, max_faces: int):
+    """Vertex-clustering decimation in NumPy (no native plugin): snap vertices to a grid, merge each cell, drop
+    collapsed faces. The cell size is searched so the result has at most `max_faces` faces."""
+    import numpy as np
+    import trimesh
+
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(f) <= max_faces:
+        return mesh
+    lo, span = v.min(axis=0), float(np.ptp(v, axis=0).max()) or 1.0
+
+    def collapse(cells: int):
+        key = np.floor((v - lo) / (span / cells)).astype(np.int64)
+        _, inverse = np.unique(key, axis=0, return_inverse=True)
+        inverse = inverse.reshape(-1)
+        nf = inverse[f]
+        nf = nf[(nf[:, 0] != nf[:, 1]) & (nf[:, 1] != nf[:, 2]) & (nf[:, 0] != nf[:, 2])]
+        # one copy of faces that collapsed onto the same three cells (keep winding of the first)
+        _, first = np.unique(np.sort(nf, axis=1), axis=0, return_index=True)
+        return inverse, nf[np.sort(first)]
+
+    # binary search on the grid resolution for the finest one within the face budget
+    lo_c, hi_c, best = 16, 1024, None
+    while lo_c <= hi_c:
+        mid = (lo_c + hi_c) // 2
+        inverse, nf = collapse(mid)
+        if len(nf) <= max_faces:
+            best, lo_c = (inverse, nf), mid + 1
+        else:
+            hi_c = mid - 1
+    inverse, nf = best if best is not None else collapse(16)
+    counts = np.bincount(inverse)
+    nv = np.zeros((counts.size, 3))
+    np.add.at(nv, inverse, v)
+    nv /= counts[:, None]
+    out = trimesh.Trimesh(vertices=nv, faces=nf, process=True)
+    out.remove_unreferenced_vertices()
+    return out
+
+
 def _postprocess(mesh):
     from hy3dgen.shapegen.postprocessors import DegenerateFaceRemover, FaceReducer, FloaterRemover
 
     mesh = FloaterRemover()(mesh)
     mesh = DegenerateFaceRemover()(mesh)
-    mesh = FaceReducer()(mesh, max_facenum=MAX_FACES)
+    try:
+        mesh = FaceReducer()(mesh, max_facenum=MAX_FACES)
+    except Exception as e:  # noqa: BLE001 - PyMeshLab plugin missing or blocked (Windows Smart App Control)
+        print(f"[twin-gen] PyMeshLab decimation unavailable ({type(e).__name__}); using vertex clustering")
+        mesh = _cluster_decimate(mesh, MAX_FACES)
     return mesh
 
 

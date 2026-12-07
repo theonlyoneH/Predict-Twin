@@ -141,7 +141,8 @@ Every machine gets a 3D twin. There are three ways it can be built:
   the sensor list when it is edited.
 - **The user's own 3D model:** a `.glb` upload, or one generated on the laptop GPU:
   - **from a photo** (Hunyuan3D-2mini, about 45 s per model on an RTX 5050);
-  - **from text alone** (SD-Turbo paints a product-style picture first, then Hunyuan3D builds the shape).
+  - **from text alone** (SD-Turbo paints a product-style picture first, then Hunyuan3D builds the shape; a pump
+    from a one-line description took 86 s).
 
 With the user's own model, each part is placed by clicking on it, and named meshes are tinted with the part's state.
 Fleet cards show a stored preview image of large models instead of downloading the full model for every card.
