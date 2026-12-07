@@ -1,0 +1,19 @@
+# Local 3D generator (Hunyuan3D-2mini shape). Install PyTorch with CUDA first, see README.md / install.mjs.
+fastapi>=0.110
+uvicorn>=0.29
+pillow
+numpy
+diffusers>=0.32,<0.36
+transformers>=4.48.0,<5
+accelerate
+einops
+omegaconf
+tqdm>=4.66.3
+opencv-python
+trimesh
+pymeshlab
+pygltflib
+scikit-image
+onnxruntime
+huggingface_hub
+safetensors
