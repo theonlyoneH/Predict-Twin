@@ -2,6 +2,7 @@ import http from 'node:http';
 import cors from 'cors';
 import express from 'express';
 import { LIMITS, thresholdRulesFor, type Rule } from './alerts/rules';
+import { buildChannels, Notifier, notifyConfigFromEnv } from './alerts/notify';
 import { AlertService } from './alerts/service';
 import { Auth, authOptionsFromEnv } from './auth';
 import { config } from './config';
@@ -74,11 +75,14 @@ async function main(): Promise<void> {
     onModel: (id, status, version) => fleet.setModelInfo(id, status, version),
   });
 
+  const notifyCfg = notifyConfigFromEnv();
+  const notifier = new Notifier(buildChannels(notifyCfg), notifyCfg.cooldownMs);
+  if (notifier.channels.length) console.log(`[alerts] notifications: ${notifier.channels.map((c) => `${c.name} (${c.min}+)`).join(', ')}`);
   const alerts = new AlertService({
     broadcast: (msg) => hub.broadcast(msg),
     statuses: () => fleet.allStatuses(),
     scorerState: () => worker.getState(),
-    webhookUrl: config.alertWebhookUrl,
+    notifier,
     thresholdRules,
   });
 

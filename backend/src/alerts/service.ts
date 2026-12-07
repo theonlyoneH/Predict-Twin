@@ -1,11 +1,12 @@
 /**
  * Thin I/O layer around the pure AlertEngine: persists raise/resolve events in
  * `alerts`, broadcasts them over WebSocket, posts raised alerts to an optional
- * webhook, runs the 1 s system-rule timer and handles ack/resolve/reset.
+ * notifications (webhook / email / SMS), runs the 1 s system-rule timer and handles ack/resolve/reset.
  *
  * DB writes go through one promise chain so a raise and its resolve can never
  * race each other.
  */
+import type { Notifier } from './notify';
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '../models';
 import type { AlertDto, AlertSeverity, AlertStatus, HealthResult, LiveReading, MachineStatus, ScorerState, WsMessage } from '../types';
@@ -59,7 +60,8 @@ export interface AlertServiceDeps {
   broadcast: (msg: WsMessage) => void;
   statuses: () => MachineStatus[];
   scorerState: () => ScorerState;
-  webhookUrl?: string | null;
+  /** Webhook / email / SMS channels (see notify.ts). */
+  notifier?: Notifier | null;
   /** Plant-limit rules of a machine (from its sensor config). */
   thresholdRules?: (machineId: number) => Rule[];
 }
@@ -273,7 +275,10 @@ export class AlertService {
     const alert = rowToAlert(row);
     console.log(`[alerts] raised ${alert.ruleId} (${alert.severity}) on machine ${alert.machineId}: ${alert.message}`);
     this.deps.broadcast({ type: 'alert', machineId: alert.machineId, event: 'raised', alert });
-    void this.webhook(alert);
+    const name = this.deps.statuses().find((st) => st.machineId === alert.machineId)?.name ?? `machine ${alert.machineId}`;
+    void this.deps.notifier?.notify(alert, name).then((sent) => {
+      if (sent.length) console.log(`[alerts] ${alert.ruleId} on ${name} sent by ${sent.join(', ')}`);
+    });
   }
 
   private async persistResolve(e: Extract<EngineEvent, { type: 'resolve' }>): Promise<void> {
@@ -286,26 +291,6 @@ export class AlertService {
       const alert = rowToAlert(r);
       console.log(`[alerts] resolved ${alert.ruleId} on machine ${alert.machineId} (auto)`);
       this.deps.broadcast({ type: 'alert', machineId: alert.machineId, event: 'resolved', alert });
-    }
-  }
-
-  private async webhook(alert: AlertDto): Promise<void> {
-    const url = this.deps.webhookUrl;
-    if (!url) return;
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 3000);
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(alert),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) console.warn(`[alerts] webhook answered ${res.status}`);
-    } catch (err) {
-      console.warn(`[alerts] webhook failed: ${(err as Error).message}`);
-    } finally {
-      clearTimeout(t);
     }
   }
 }

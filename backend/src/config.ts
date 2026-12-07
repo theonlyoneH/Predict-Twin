@@ -25,8 +25,7 @@ export const config = {
   scoreWindowS: num(process.env.SCORE_WINDOW_S, 300),
   scoreTimeoutMs: num(process.env.SCORE_TIMEOUT_MS, 4000),
 
-  // Alerts (WS4)
-  alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+  // Alerts: webhook / email / SMS settings are read in alerts/notify.ts
 
   // Generated digital twins: uploaded / generated 3D models, optional text/image-to-3D service
   twinDir: process.env.TWIN_DIR || resolve(__dirname, '..', 'data', 'twins'),
