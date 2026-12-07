@@ -60,12 +60,15 @@ def test_score_contract_v2(client):
     assert abs(sum(last["contributions"].values()) - 1) < 1e-6
     assert set(last["deviation_sigma"]) == {"temperature", "vibration", "current", "rpm"}
     assert body["results"][0]["warmup"] is True and last["warmup"] is False
-    assert set(body["latest"]) == {"ttf_wall_s", "ttf_real_s"}
+    assert set(body["latest"]) == {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model"}
 
 
 def test_ttf_present_while_degrading(client):
     body = client.post("/score", json=_payload(200)).json()
-    assert body["latest"]["ttf_real_s"] is not None and body["latest"]["ttf_real_s"] > 0
+    lt = body["latest"]
+    assert lt["ttf_real_s"] is not None and lt["ttf_real_s"] > 0
+    assert lt["rul_low_s"] <= lt["ttf_real_s"] <= lt["rul_high_s"]
+    assert lt["rul_model"] in ("linear", "quadratic")
 
 
 def test_per_machine_model_preferred(model_dir):

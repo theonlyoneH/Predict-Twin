@@ -25,11 +25,13 @@ interface HealthRow {
   contributions: Record<string, number> | null;
   deviation_sigma: Record<string, number> | null;
   ttf_real_s: number | null;
+  rul_low_s: number | null;
+  rul_high_s: number | null;
   model_version: string | null;
 }
 
 const COLS = `machine_id, ts, anomaly_score, if_health, early_warning, md_score, health_pct, failure_risk,
-              contributions, deviation_sigma, ttf_real_s, model_version`;
+              contributions, deviation_sigma, ttf_real_s, rul_low_s, rul_high_s, model_version`;
 
 export function rowToHealth(r: HealthRow): HealthResult {
   return {
@@ -44,6 +46,8 @@ export function rowToHealth(r: HealthRow): HealthResult {
     contributions: r.contributions,
     deviationSigma: r.deviation_sigma,
     ttfRealS: r.ttf_real_s,
+    rulLowS: r.rul_low_s,
+    rulHighS: r.rul_high_s,
     modelVersion: r.model_version,
   };
 }
@@ -64,6 +68,8 @@ export async function insertHealth(rows: HealthResult[]): Promise<void> {
       r.contributions ? JSON.stringify(r.contributions) : null,
       r.deviationSigma ? JSON.stringify(r.deviationSigma) : null,
       r.ttfRealS,
+      r.rulLowS ?? null,
+      r.rulHighS ?? null,
       r.modelVersion,
     ];
     const start = bind.length;

@@ -6,7 +6,7 @@ POST /score (contract v2, any sensor set)
     request  {"machine": "M1", "profile": "pump", "features": [...], "speed_factor": 51840,
               "readings": [{"ts": ..., "<feature>": <number>, ...}, ...]}
     response {"status": "ready", "model_version": "v2", "results": [{ts, anomaly_score, if_health, early_warning,
-              md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s"}}
+              md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model"}}
     or       {"status": "untrained", "model_version": null, "results": [], ...} when the machine has no model yet.
 
 POST /train {"machine": "PI1", "features": [...], "residual": {...} | null, "readings": [...healthy rows...]}
@@ -157,6 +157,10 @@ class ScoreResult(BaseModel):
 class Latest(BaseModel):
     ttf_wall_s: float | None
     ttf_real_s: float | None
+    # remaining useful life band (P10 / P90, real time) and the trend model behind it (linear | quadratic | failed)
+    rul_low_s: float | None = None
+    rul_high_s: float | None = None
+    rul_model: str | None = None
 
 
 class ScoreResponse(BaseModel):
@@ -224,7 +228,13 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
             machine_id=req.machine_id,
             model_version=str(bundle.get("version", "unknown")),
             results=results,
-            latest=Latest(ttf_wall_s=_f(out["ttf_wall_s"]), ttf_real_s=_f(out["ttf_real_s"])),
+            latest=Latest(
+                ttf_wall_s=_f(out["ttf_wall_s"]),
+                ttf_real_s=_f(out["ttf_real_s"]),
+                rul_low_s=_f(out.get("rul_low_s")),
+                rul_high_s=_f(out.get("rul_high_s")),
+                rul_model=out.get("rul_model"),
+            ),
         )
 
     @app.post("/train")

@@ -31,7 +31,7 @@ function echoScorer() {
   return vi.fn(async (_url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init!.body));
     const results = body.readings.map((r: { ts: string }, i: number) => ({ ...result(0, i < 29), ts: r.ts }));
-    return new Response(JSON.stringify({ model_version: 'v2', results, latest: { ttf_wall_s: null, ttf_real_s: 1234 } }), {
+    return new Response(JSON.stringify({ model_version: 'v2', results, latest: { ttf_wall_s: null, ttf_real_s: 1234, rul_low_s: 1000, rul_high_s: 1500, rul_model: 'linear' } }), {
       status: 200,
     });
   });
@@ -118,6 +118,7 @@ describe('ScoringWorker', () => {
     expect(health).toHaveLength(1);
     expect(health[0].ts).toBe(iso(39));
     expect(health[0].ttfRealS).toBe(1234);
+    expect([health[0].rulLowS, health[0].rulHighS]).toEqual([1000, 1500]);
     expect(stored[0].ttfRealS).toBeNull();
     expect(states).toEqual(['up']);
 

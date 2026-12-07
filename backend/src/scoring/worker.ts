@@ -44,7 +44,7 @@ export interface ScorerResponse {
   status?: 'ready' | 'untrained';
   model_version: string | null;
   results: ScorerResult[];
-  latest?: { ttf_wall_s: number | null; ttf_real_s: number | null };
+  latest?: { ttf_wall_s: number | null; ttf_real_s: number | null; rul_low_s?: number | null; rul_high_s?: number | null; rul_model?: string | null };
 }
 
 export interface WorkerOptions {
@@ -72,7 +72,13 @@ export interface WorkerOptions {
 const BACKOFF_MIN_MS = 5_000;
 const BACKOFF_MAX_MS = 30_000;
 
-export function toHealthResult(machineId: number, r: ScorerResult, modelVersion: string | null, ttfRealS: number | null): HealthResult {
+export function toHealthResult(
+  machineId: number,
+  r: ScorerResult,
+  modelVersion: string | null,
+  ttfRealS: number | null,
+  band: { low: number | null; high: number | null } = { low: null, high: null },
+): HealthResult {
   return {
     machineId,
     ts: new Date(r.ts).toISOString(),
@@ -85,6 +91,8 @@ export function toHealthResult(machineId: number, r: ScorerResult, modelVersion:
     contributions: r.contributions,
     deviationSigma: r.deviation_sigma,
     ttfRealS,
+    rulLowS: ttfRealS == null ? null : band.low,
+    rulHighS: ttfRealS == null ? null : band.high,
     modelVersion,
   };
 }
@@ -264,7 +272,8 @@ export class ScoringWorker {
     const fresh = newResults(out.results, this.lastScoredTs.get(m.id));
     if (!fresh.length) return;
     const ttf = out.latest?.ttf_real_s ?? null;
-    const rowsOut = fresh.map((r, i) => toHealthResult(m.id, r, out.model_version, i === fresh.length - 1 ? ttf : null));
+    const band = { low: out.latest?.rul_low_s ?? null, high: out.latest?.rul_high_s ?? null };
+    const rowsOut = fresh.map((r, i) => (i === fresh.length - 1 ? toHealthResult(m.id, r, out.model_version, ttf, band) : toHealthResult(m.id, r, out.model_version, null)));
     await this.opts.store(rowsOut);
     const newest = rowsOut[rowsOut.length - 1];
     this.lastScoredTs.set(m.id, new Date(newest.ts).getTime());

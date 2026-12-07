@@ -30,7 +30,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from scipy.stats import spearmanr  # noqa: E402
 
-from predict_twin_ml.scoring import FEATURES, load_bundle, score_v2  # noqa: E402
+from predict_twin_ml.rul import REL_Q80, estimate_rul  # noqa: E402
+from predict_twin_ml.scoring import FEATURES, load_bundle, score_v2, time_to_failure  # noqa: E402
 from predict_twin_ml.synthetic import DEMO_SPEED_FACTOR, SECONDS_TO_FAILURE_AT_1X, simulate  # noqa: E402
 
 HERE = Path(__file__).parent
@@ -221,6 +222,50 @@ def md_table(df: pd.DataFrame, floatfmt: str = ".2f") -> str:
     return "\n".join(out)
 
 
+
+RUL_FRACTIONS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+SCORER_WINDOW = 300  # readings the live scorer sees (backend SCORE_WINDOW_S)
+
+
+def rul_points(bundle, cycles: list[tuple[str, pd.DataFrame, float]], rel_q: float) -> pd.DataFrame:
+    """At several fractions of each degradation, score the last SCORER_WINDOW readings (as the live scorer does) and
+    compare the RUL model and the old 2-minute slope estimate with the true time to failure (real days)."""
+    rows = []
+    for label, df, speed in cycles:
+        df = df.reset_index(drop=True)
+        mode = df["sim_mode"].to_numpy()
+        failed = np.flatnonzero(mode == "failed")
+        degrading = np.flatnonzero(mode == "degrading")
+        if not len(failed) or not len(degrading):
+            continue
+        i0, i_fail = int(degrading[0]), int(failed[0])
+        for frac in RUL_FRACTIONS:
+            i = int(i0 + frac * (i_fail - i0))
+            w = df.iloc[max(0, i - SCORER_WINDOW + 1) : i + 1].reset_index(drop=True)
+            sc = score_v2(bundle, w, speed_factor=speed)
+            r = estimate_rul(w["ts"], sc["health_pct"], speed, rel_q=rel_q)
+            _, old = time_to_failure(w["ts"], sc["health_pct"], speed)
+            p50, lo, hi = (np.array(r.real()) / 86400) if r else (np.nan, np.nan, np.nan)
+            rows.append({
+                "cycle": label, "life used": frac, "true days": (i_fail - i) * speed / 86400,
+                "rul": p50, "lo": lo, "hi": hi, "model": r.model if r else None,
+                "old": old / 86400 if old is not None else np.nan,
+            })
+    return pd.DataFrame(rows)
+
+
+def rul_summary(pts: pd.DataFrame) -> pd.DataFrame:
+    pts = pts.assign(err=(pts["rul"] - pts["true days"]).abs(), err_old=(pts["old"] - pts["true days"]).abs(),
+                     cov=(pts["lo"] <= pts["true days"]) & (pts["true days"] <= pts["hi"]))
+    g = pts.groupby("life used")
+    return pd.DataFrame({
+        "true RUL (days)": g["true days"].mean(),
+        "RUL model MAE (days)": g["err"].mean(),
+        "old 2-min slope MAE (days)": g["err_old"].mean(),
+        "80 % band covers truth": g["cov"].mean(),
+        "estimate available": g["rul"].count().astype(str) + "/" + g.size().astype(str),
+    }).reset_index()
+
 def main() -> None:
     import sys
 
@@ -311,6 +356,25 @@ def main() -> None:
          "rho MD health (v2)": rhos[rhos.cycle.str.startswith("DB")]["rho_MD"].mean()},
     ])
 
+    # ---- remaining useful life -----------------------------------------------------
+    # Calibrate the conformal band on separate synthetic cycles (seeds 200+), then test on the evaluation cycles.
+    calib = [(f"calib {s}", simulate([("normal", 300), ("degrading", 330), ("failed", 30)], seed=s), DEMO_SPEED_FACTOR)
+             for s in range(200, 215)]
+    cal_pts = rul_points(bundle, calib, rel_q=0.0)
+    rel = ((cal_pts["true days"] - cal_pts["rul"]) / cal_pts["rul"]).abs().dropna()
+    rel_q80 = float(np.percentile(rel, 80)) if len(rel) else REL_Q80
+    rul_pts = rul_points(bundle, cyc, rel_q=rel_q80)
+    rul_all = rul_summary(rul_pts)
+    rul_db = rul_summary(rul_pts[rul_pts["cycle"].str.startswith("DB")]) if n_db else None
+    rp = rul_pts.dropna(subset=["rul"])
+    rul_overall = {
+        "mae": float((rp["rul"] - rp["true days"]).abs().mean()),
+        "mae_old": float((rul_pts["old"] - rul_pts["true days"]).abs().mean()),
+        "bias": float((rp["rul"] - rp["true days"]).mean()),
+        "cov": float(((rp["lo"] <= rp["true days"]) & (rp["true days"] <= rp["hi"])).mean()),
+        "quad": float((rp["model"] == "quadratic").mean()),
+    }
+
     ai4i = ai4i_table(args.data / "ai4i2020.csv")
 
     # ---- report -----------------------------------------------------------------
@@ -349,8 +413,26 @@ def main() -> None:
         "Isolation Forest health saturates once the machine is clearly abnormal (around 20-25 % wear), "
         "so its rank correlation with wear is lower. The Mahalanobis index keeps growing with wear.",
     ]
+    md += [
+        "",
+        "## 4. Remaining useful life (RUL)",
+        "",
+        "`predict_twin_ml/rul.py`: wear estimate 1 − health/100 since the last healthy point, linear or quadratic trend "
+        "(lower AIC), extrapolated to health 0; 80 % band = wider of a block bootstrap and a split-conformal band "
+        f"(±{rel_q80:.3f} × estimate, the 80th percentile of relative error on 15 separate calibration cycles; "
+        f"code default {REL_Q80}). Each estimate uses only the last {SCORER_WINDOW} readings, like the live scorer.",
+        "",
+        md_table(rul_all, ".2f"),
+        "",
+        f"Over all points: RUL model MAE **{rul_overall['mae']:.1f} days** (old 2-minute slope estimate "
+        f"{rul_overall['mae_old']:.1f} days), bias {rul_overall['bias']:+.1f} days (negative = predicts failure early, the safe "
+        f"side), 80 % band covers the true RUL in **{rul_overall['cov']:.0%}** of points, quadratic trend chosen in "
+        f"{rul_overall['quad']:.0%}.",
+    ]
+    if rul_db is not None:
+        md += ["", "### Held-out pipeline cycles only", "", md_table(rul_db, ".2f")]
     if ai4i is not None:
-        md += ["", "## 4. AI4I 2020 (public data, same split as `validate_ai4i.ipynb`)", "", md_table(ai4i, ".3f"),
+        md += ["", "## 5. AI4I 2020 (public data, same split as `validate_ai4i.ipynb`)", "", md_table(ai4i, ".3f"),
                "", "No failure labels are used to fit IF or MD; both are trained on healthy rows only."]
     md += [
         "",
@@ -361,6 +443,8 @@ def main() -> None:
         "* Every simulated sensor drifts monotonically with one wear variable, which flatters per-sensor rules; "
         "smoothed 3σ rules are competitive here for that reason.",
         "* Below roughly 10-15 % wear the drift is inside normal sensor noise; no rule can see it reliably.",
+        "* RUL needs a trend: before ~30 % of life it is often unavailable or far off. At real speed the 5-minute scorer "
+        "window holds no trend at all; a plant deployment must feed the RUL fit a longer, downsampled health history.",
         "",
     ]
     (args.out / "eval_v2.md").write_text("\n".join(md), encoding="utf-8")
@@ -369,6 +453,8 @@ def main() -> None:
     print(lead_all.to_string())
     print(fa.to_string())
     print(rho_summary.to_string())
+    print(rul_all.to_string())
+    print(rul_overall)
     print(f"wrote {args.out / 'eval_v2.md'}")
 
 

@@ -48,6 +48,9 @@ export interface HealthResult {
   contributions: Record<string, number> | null;
   deviationSigma: Record<string, number> | null;
   ttfRealS: number | null;
+  /** Remaining-useful-life band: P10 / P90 in real seconds. */
+  rulLowS?: number | null;
+  rulHighS?: number | null;
   modelVersion: string | null;
 }
 

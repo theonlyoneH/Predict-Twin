@@ -16,6 +16,8 @@ from sklearn.ensemble import IsolationForest
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
+from .rul import REL_Q80, estimate_rul
+
 FEATURES = ["temperature", "vibration", "current", "rpm"]
 
 # Per-second scores are noisy; health is computed on a rolling median of the
@@ -376,7 +378,8 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
 
     Returns per-row arrays: anomaly_score, anomaly_score_smoothed, if_health, early_warning,
     md_score, health_pct, failure_risk, contributions (n x 4) and deviation_sigma (n x 4)
-    (md_score/contributions/deviation_sigma are None for v1), plus scalars ttf_wall_s, ttf_real_s.
+    (md_score/contributions/deviation_sigma are None for v1), plus scalars ttf_wall_s, ttf_real_s (RUL point estimate,
+    see rul.py), rul_low_s / rul_high_s (P10 / P90, real time) and rul_model.
     """
     if bundle.get("residual"):
         df = _residual_frame(df, bundle["residual"])
@@ -403,6 +406,9 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
             "deviation_sigma": None,
             "ttf_wall_s": None,
             "ttf_real_s": None,
+            "rul_low_s": None,
+            "rul_high_s": None,
+            "rul_model": None,
         }
 
     z, Pz, d = _md_parts(bundle, X)
@@ -418,7 +424,12 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
         ewma_span=float(bundle.get("ewma_span") or 60),
         floor_when_warning=float(bundle.get("risk_floor_early_warning", 25.0)),
     )
-    ttf_wall, ttf_real = time_to_failure(df["ts"], health, speed_factor) if "ts" in df else (None, None)
+    rul = estimate_rul(df["ts"], health, speed_factor, rel_q=float(bundle.get("rul_rel_q80") or REL_Q80)) if "ts" in df else None
+    if rul is not None:
+        ttf_wall = rul.p50_wall_s
+        ttf_real, rul_lo, rul_hi = rul.real() if speed_factor and speed_factor > 0 else (None, None, None)
+    else:
+        ttf_wall = ttf_real = rul_lo = rul_hi = None
     return {
         "anomaly_score": s,
         "anomaly_score_smoothed": s_sm,
@@ -431,6 +442,9 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
         "deviation_sigma": dev,
         "ttf_wall_s": ttf_wall,
         "ttf_real_s": ttf_real,
+        "rul_low_s": rul_lo,
+        "rul_high_s": rul_hi,
+        "rul_model": rul.model if rul is not None else None,
     }
 
 

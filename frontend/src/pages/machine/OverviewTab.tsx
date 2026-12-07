@@ -46,10 +46,14 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
           </div>
         </div>
         <div className="card kpi-card">
-          <div className="kpi-label">Time to failure</div>
+          <div className="kpi-label">Remaining useful life</div>
           <div className="kpi-value kpi-ttf">{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
           <div className="kpi-help">
-            {ttf != null ? 'At real speed · estimate' : config && !config.simulated ? 'Shown while health is falling (needs a trend)' : 'Shown while health is falling'}
+            {ttf != null
+              ? health?.rulLowS != null && health?.rulHighS != null
+                ? `80 % range ${formatDuration(health.rulLowS)} – ${formatDuration(health.rulHighS)} · at real speed`
+                : 'At real speed · estimate'
+              : config && !config.simulated ? 'Shown while health is falling (needs a trend)' : 'Shown while health is falling'}
           </div>
         </div>
       </section>
