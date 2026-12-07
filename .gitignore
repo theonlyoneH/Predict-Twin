@@ -11,3 +11,5 @@ ml/data/collect_*.json
 *.log
 simulator/machines.added.json
 backend/data/
+pki/
+*/pki/

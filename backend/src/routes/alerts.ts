@@ -48,7 +48,8 @@ export function alertsRouter(service: AlertService): Router {
   router.post(
     '/:id/ack',
     wrap(async (req, res) => {
-      const by = typeof req.body?.by === 'string' && req.body.by.trim() ? req.body.by.trim().slice(0, 80) : 'operator';
+      const user = res.locals.user as { name: string } | undefined;
+      const by = user && user.name !== 'anonymous' ? user.name : typeof req.body?.by === 'string' && req.body.by.trim() ? req.body.by.trim().slice(0, 80) : 'operator';
       res.json(await mapErrors(service.acknowledge(parseId(req.params.id), by)));
     }),
   );

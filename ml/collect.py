@@ -43,6 +43,12 @@ class Api:
 
     def __init__(self, base: str):
         self.http = httpx.Client(base_url=base.rstrip("/"), timeout=10)
+        # With auth on (AUTH_ADMIN_PASSWORD on the backend) sign in with PT_USER / PT_PASSWORD.
+        password = os.environ.get("PT_PASSWORD")
+        if password:
+            r = self.http.post("/api/auth/login", json={"username": os.environ.get("PT_USER", "admin"), "password": password})
+            r.raise_for_status()
+            self.http.headers["Authorization"] = f"Bearer {r.json()['token']}"
 
     def _call(self, method: str, path: str, **kw):
         last: Exception | None = None

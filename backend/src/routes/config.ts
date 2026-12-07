@@ -9,6 +9,23 @@ import type { IoTCoreConnConfig, ModbusConnConfig } from '../devices/types';
 import { sequelize } from '../models';
 import { HttpError, wrap } from './util';
 
+/** Stored OPC UA passwords never leave the backend: the API shows "********" instead. */
+export const SECRET_MASK = '********';
+function masked<T extends { config: unknown } | undefined>(c: T): T {
+  if (!c) return c;
+  const cfg = c.config as Record<string, unknown>;
+  return cfg && typeof cfg.password === 'string' ? { ...c, config: { ...cfg, password: SECRET_MASK } } : c;
+}
+/** On edit, an unchanged (masked) or omitted password keeps the stored one, as long as the user name is the same. */
+function keepSecret(next: unknown, cur: unknown): unknown {
+  if (!next || typeof next !== 'object') return next;
+  const n = { ...(next as Record<string, unknown>) };
+  const c = (cur ?? {}) as Record<string, unknown>;
+  if ((n.password === undefined || n.password === SECRET_MASK) && n.username === c.username) n.password = c.password;
+  if (n.password === SECRET_MASK) delete n.password;
+  return n;
+}
+
 export function configRouter(fleet: FleetManager): Router {
   const router = Router();
 
@@ -19,7 +36,7 @@ export function configRouter(fleet: FleetManager): Router {
     wrap(async (_req, res) => {
       const conns = await listConnections();
       const [counts] = (await sequelize.query(`SELECT connection_id, count(*)::int AS n FROM machines GROUP BY 1`)) as [{ connection_id: number; n: number }[], unknown];
-      res.json(conns.map((c) => ({ ...c, address: describe(c), machines: counts.find((x) => x.connection_id === c.id)?.n ?? 0 })));
+      res.json(conns.map((c) => ({ ...masked(c), address: describe(c), machines: counts.find((x) => x.connection_id === c.id)?.n ?? 0 })));
     }),
   );
 
@@ -38,7 +55,7 @@ export function configRouter(fleet: FleetManager): Router {
           if (/unique/i.test((e as Error).message)) throw new ValidationError(`a connection called "${name}" already exists`);
           throw e;
         });
-      res.status(201).json((await listConnections()).find((c) => c.id === row.id));
+      res.status(201).json(masked((await listConnections()).find((c) => c.id === row.id)));
     }),
   );
 
@@ -49,14 +66,14 @@ export function configRouter(fleet: FleetManager): Router {
       const cur = (await listConnections()).find((c) => c.id === id);
       if (!cur) throw new HttpError(404, 'connection not found');
       const name = req.body?.name != null ? String(req.body.name).trim() : cur.name;
-      const { kind, config } = validateConnection(req.body?.kind ?? cur.kind, req.body?.config ?? cur.config);
+      const { kind, config } = validateConnection(req.body?.kind ?? cur.kind, keepSecret(req.body?.config, cur.config) ?? cur.config);
       if (kind !== cur.kind) throw new ValidationError('the kind of a connection cannot change; create a new one');
       const enabled = req.body?.enabled != null ? !!req.body.enabled : cur.enabled;
       await sequelize.query(`UPDATE connections SET name = :name, config = CAST(:config AS jsonb), enabled = :enabled WHERE id = :id`, {
         replacements: { id, name, config: JSON.stringify(config), enabled },
       });
       await fleet.reload();
-      res.json((await listConnections()).find((c) => c.id === id));
+      res.json(masked((await listConnections()).find((c) => c.id === id)));
     }),
   );
 
@@ -79,7 +96,7 @@ export function configRouter(fleet: FleetManager): Router {
     '/connections/test',
     wrap(async (req, res) => {
       const { kind, config } = validateConnection(req.body?.kind, req.body?.config);
-      if (kind === 'opcua') return res.json(await probeOpcUa(String(config.endpoint), req.body?.nodeId));
+      if (kind === 'opcua') return res.json(await probeOpcUa(String(config.endpoint), req.body?.nodeId, config));
       if (kind === 'modbus') {
         const reg = Number(req.body?.register ?? 0);
         const count = Math.min(Math.max(Number(req.body?.count ?? 8), 1), 125);

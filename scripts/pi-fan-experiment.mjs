@@ -4,8 +4,21 @@
 const NAME = process.argv[2] ?? 'PI1';
 const BASE = (process.argv[3] ?? process.env.BACKEND_URL ?? 'http://localhost:4000').replace(/\/$/, '') + '/api';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// With auth on (AUTH_ADMIN_PASSWORD set on the backend), sign in with PT_USER (default admin) / PT_PASSWORD.
+let AUTH = {};
+if (process.env.PT_PASSWORD) {
+  const r = await fetch(BASE + '/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: process.env.PT_USER ?? 'admin', password: process.env.PT_PASSWORD }),
+  });
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`login failed: ${r.status} ${b.error ?? ''}`);
+  AUTH = { Authorization: `Bearer ${b.token}` };
+}
+
 async function api(path, init = {}) {
-  const res = await fetch(BASE + path, { ...init, headers: { 'Content-Type': 'application/json' } });
+  const res = await fetch(BASE + path, { ...init, headers: { 'Content-Type': 'application/json', ...AUTH } });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`${path}: ${res.status} ${body.error ?? ''}`);
   return body;

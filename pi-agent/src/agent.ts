@@ -13,6 +13,7 @@
  */
 import { DataType, OPCUAServer, StatusCodes, Variant } from 'node-opcua';
 import { RealPi, SimulatedPi, type PiMetrics } from './metrics';
+import { serverSecurity } from './security';
 
 function arg(name: string, dflt?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -43,10 +44,12 @@ const VARS: { name: string; key: keyof PiMetrics; type: 'Double' | 'Boolean'; un
 
 async function main(): Promise<void> {
   const source = SIMULATE ? new SimulatedPi() : new RealPi();
+  const security = serverSecurity('pi-agent');
   const server = new OPCUAServer({
     port: PORT,
     resourcePath: '/UA/PredictTwin',
     buildInfo: { productName: 'PredictTwinPiAgent', buildNumber: '1', buildDate: new Date() },
+    ...security.options,
   });
   await server.initialize();
   const ns = server.engine.addressSpace!.getOwnNamespace();
@@ -142,6 +145,7 @@ async function main(): Promise<void> {
   }, 15_000);
 
   await server.start();
+  console.log(`[pi] OPC UA security: ${security.summary}`);
   console.log(`[pi] OPC UA agent for ${MACHINE} at ${server.getEndpointUrl()}${SIMULATE ? ' (simulated Pi)' : ''}`);
 
   const shutdown = async () => {

@@ -1,3 +1,4 @@
+import { UserChip } from '../auth';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAlerts, useFleet } from '../hooks/useData';
@@ -109,6 +110,9 @@ function Sidebar() {
         ))}
       </nav>
       <div className="side-foot">
+        <div className="side-label">
+          <UserChip />
+        </div>
         <div className="side-label">
           <ThemeSwitch />
         </div>

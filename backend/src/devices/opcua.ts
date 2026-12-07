@@ -18,6 +18,7 @@ import {
   DataValue,
   DeadbandType,
   MessageSecurityMode,
+  UserTokenType,
   NodeClass,
   OPCUAClient,
   SecurityPolicy,
@@ -25,7 +26,27 @@ import {
   TimestampsToReturn,
 } from 'node-opcua';
 import { scaleValue } from './decode';
-import type { MachineConfig, OpcUaAddress } from './types';
+import { config as appConfig } from '../config';
+import type { MachineConfig, OpcUaAddress, OpcUaConnConfig } from './types';
+
+/**
+ * Client security for one connection: message security (None / Sign / SignAndEncrypt + policy) and the user identity.
+ * node-opcua creates the client's application certificate on first use (PKI folder under OPCUA_PKI_DIR, default
+ * node-opcua's per-user folder). With Sign/SignAndEncrypt the server must trust that certificate (servers in this
+ * repo accept new ones automatically unless OPCUA_AUTO_ACCEPT_CERTS=false; then copy it into the server's pki/trusted).
+ */
+export function clientSecurity(c: Partial<OpcUaConnConfig> = {}) {
+  const mode = c.securityMode ?? appConfig.opcuaSecurityMode;
+  const policy = c.securityPolicy ?? (mode === 'None' ? 'None' : appConfig.opcuaSecurityPolicy);
+  const username = c.username ?? appConfig.opcuaUser ?? undefined;
+  const password = c.username ? (c.password ?? '') : (appConfig.opcuaPassword ?? '');
+  return {
+    securityMode: MessageSecurityMode[mode],
+    securityPolicy: SecurityPolicy[policy as keyof typeof SecurityPolicy] ?? SecurityPolicy.None,
+    userIdentity: username ? { type: UserTokenType.UserName as const, userName: username, password } : { type: UserTokenType.Anonymous as const },
+    label: `${mode}${mode === 'None' ? '' : `/${policy}`}${username ? `, user ${username}` : ''}`,
+  };
+}
 
 /** OPC UA StatusCode -> 0 good, 1 uncertain, 2 bad (top two bits of the code). */
 export function severity(sc: StatusCode | undefined): number {
@@ -76,13 +97,16 @@ export class OpcUaDriver extends EventEmitter {
   private stopped = false;
   private lastWear = new Map<number, number | null>();
 
-  constructor(readonly endpoint: string) {
+  private readonly sec: ReturnType<typeof clientSecurity>;
+
+  constructor(readonly endpoint: string, security: Partial<OpcUaConnConfig> = {}) {
     super();
+    this.sec = clientSecurity(security);
     this.client = OPCUAClient.create({
       applicationName: 'PredictTwinBackend',
       endpointMustExist: false,
-      securityMode: MessageSecurityMode.None,
-      securityPolicy: SecurityPolicy.None,
+      securityMode: this.sec.securityMode,
+      securityPolicy: this.sec.securityPolicy,
       keepSessionAlive: true,
       connectionStrategy: { maxRetry: -1, initialDelay: 1000, maxDelay: 10_000 },
     });
@@ -108,7 +132,8 @@ export class OpcUaDriver extends EventEmitter {
     this.machines = machines;
     await this.client.connect(this.endpoint); // retries forever
     if (this.stopped) return;
-    this.session = await this.client.createSession();
+    this.session = await this.client.createSession(this.sec.userIdentity);
+    if (this.sec.label !== 'None') console.log(`[opcua] ${this.endpoint}: secure session (${this.sec.label})`);
     this.session.on('session_closed', () => this.setConnected(false));
     this.setConnected(true);
     await this.subscribe();
@@ -310,12 +335,17 @@ export async function browseSession(session: ClientSession, nodeId: string): Pro
 }
 
 /** One-shot connect + browse/read for "Test connection" (no retries). */
-export async function probeOpcUa(endpoint: string, nodeId?: string): Promise<{ ok: true; nodes: BrowseNode[] } | { ok: false; error: string }> {
+export async function probeOpcUa(
+  endpoint: string,
+  nodeId?: string,
+  security: Partial<OpcUaConnConfig> = {},
+): Promise<{ ok: true; nodes: BrowseNode[] } | { ok: false; error: string }> {
+  const sec = clientSecurity(security);
   const client = OPCUAClient.create({
     applicationName: 'PredictTwinProbe',
     endpointMustExist: false,
-    securityMode: MessageSecurityMode.None,
-    securityPolicy: SecurityPolicy.None,
+    securityMode: sec.securityMode,
+    securityPolicy: sec.securityPolicy,
     connectionStrategy: { maxRetry: 0, initialDelay: 500, maxDelay: 1000 },
   });
   const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timed out after 6 s')), 6000));
@@ -323,7 +353,7 @@ export async function probeOpcUa(endpoint: string, nodeId?: string): Promise<{ o
     return await Promise.race([
       (async () => {
         await client.connect(endpoint);
-        const session = await client.createSession();
+        const session = await client.createSession(sec.userIdentity);
         const nodes = await browseSession(session, nodeId ?? 'ns=0;i=85');
         await session.close();
         return { ok: true as const, nodes };

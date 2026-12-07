@@ -3,6 +3,7 @@ import cors from 'cors';
 import express from 'express';
 import { LIMITS, thresholdRulesFor, type Rule } from './alerts/rules';
 import { AlertService } from './alerts/service';
+import { Auth, authOptionsFromEnv } from './auth';
 import { config } from './config';
 import { migrate } from './db/migrate';
 import { FleetManager } from './devices/manager';
@@ -143,11 +144,18 @@ async function main(): Promise<void> {
 
   // ---- HTTP ------------------------------------------------------------------------------------
   const twins = new TwinService();
+  const auth = new Auth(authOptionsFromEnv());
+  if (!auth.enabled) console.warn('[auth] AUTH_ADMIN_PASSWORD is not set: the API is OPEN (anyone can control machines). Set it outside development.');
+  else console.log(`[auth] login required (${auth.opts.users.map((u) => `${u.name}:${u.role}`).join(', ')})`);
   const app = express();
-  app.use(cors());
+  app.set('trust proxy', 'loopback');
+  // same-origin UI (Vite proxy / nginx); CORS only for explicitly allowed origins
+  if (config.corsOrigins.length) app.use(cors({ origin: config.corsOrigins, credentials: true }));
   // photos for image-to-3D are sent as data URIs
   app.use('/api/machines/:id/twin/generate', express.json({ limit: '25mb' }));
   app.use(express.json({ limit: '2mb' }));
+  app.use('/api/auth', auth.router());
+  app.use('/api', auth.guard());
   app.get('/api/status', (_req, res) => {
     const statuses = fleet.allStatuses();
     res.json({
@@ -213,7 +221,7 @@ async function main(): Promise<void> {
   app.use(errorHandler);
 
   const server = http.createServer(app);
-  const hub = createWsHub(server, () => fleet.allStatuses().map((s): WsMessage => ({ type: 'status', machineId: s.machineId, data: s })));
+  const hub = createWsHub(server, (req) => auth.userOf(req) != null, () => fleet.allStatuses().map((s): WsMessage => ({ type: 'status', machineId: s.machineId, data: s })));
 
   fleet.on('reading', (r: LiveReading) => {
     liveLatest.set(r.machineId, r);

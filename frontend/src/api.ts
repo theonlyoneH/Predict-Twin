@@ -1,3 +1,4 @@
+import { UNAUTHORIZED_EVENT } from './auth';
 import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, MachineConfig, ModelInfo, Profile, TimelineEvent, TwinInfo, TwinPartSpec } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -6,6 +7,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
   const body = await res.json().catch(() => ({}));
+  if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
   return body as T;
 }

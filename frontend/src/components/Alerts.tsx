@@ -106,7 +106,7 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
 
   return (
     <div className="stack">
-      <div className="table-actions">
+      <div className="table-actions operator-only">
         {selectable && sel.length > 0 ? (
           <>
             <span className="muted small">{sel.length} selected</span>
@@ -204,7 +204,7 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
                 </td>
                 <td className="nowrap">{statusText(a)}</td>
                 <td>
-                  <div className="row-actions">
+                  <div className="row-actions operator-only">
                     {a.status === 'active' && (
                       <Button size="sm" disabled={busy} onClick={() => act([a.id], (id) => api.ack(id))}>
                         Acknowledge
@@ -298,7 +298,7 @@ export function ToastHost({ names, children }: { names: Record<number, string>; 
                   View machine
                 </Link>
                 <button
-                  className="btn btn-ghost btn-sm"
+                  className="btn btn-ghost btn-sm operator-only"
                   onClick={() => {
                     void api.ack(alert.id).catch(() => undefined);
                     dismiss(alert.id);

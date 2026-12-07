@@ -98,7 +98,7 @@ export function SettingsTab({
       <section className="card">
         <div className="section-bar">
           <h2 className="section-title">Machine</h2>
-          <Link className="btn btn-secondary btn-sm" to={`/machines/${machineId}/edit`}>
+          <Link className="btn btn-secondary btn-sm admin-only" to={`/machines/${machineId}/edit`}>
             Edit machine &amp; sensors
           </Link>
         </div>
@@ -131,7 +131,7 @@ export function SettingsTab({
                 : '—'}
           </dd>
         </dl>
-        <div className="row-actions start">
+        <div className="row-actions start admin-only">
           <Button size="sm" disabled={busy} onClick={toggleEnabled}>
             {config.enabled ? 'Disable' : 'Enable'}
           </Button>
@@ -193,7 +193,7 @@ export function SettingsTab({
       {config.simulated && config.profile === 'pump' && <PumpSimControls machineId={machineId} name={config.name} live={live} />}
       {config.simulated && config.profile === 'raspberry-pi-4b' && <PiSimControls machineId={machineId} live={live} />}
       {config.simulated && (config.profile === 'pcb-sensor' || config.profile === 'laser-distance') && (
-        <section className="card sim-card">
+        <section className="card sim-card operator-only">
           <SimSwitches machineId={machineId} profile={config.profile} status={live.status} />
         </section>
       )}
@@ -272,7 +272,7 @@ function ModelCard({ machineId, name }: { machineId: number; name: string }) {
         </div>
       </div>
       {info.help && <p className="muted small">{info.help}</p>}
-      <div className="row-actions start">
+      <div className="row-actions start admin-only">
         <Button variant={ready ? 'secondary' : 'primary'} disabled={busy || info.baseline.rows < 300} onClick={train}>
           {busy ? 'Training…' : ready ? 'Retrain model' : 'Train model'}
         </Button>
@@ -319,7 +319,7 @@ function PumpSimControls({ machineId, name, live }: { machineId: number; name: s
   const wear = status?.wear;
 
   return (
-    <section className="card sim-card">
+    <section className="card sim-card operator-only">
       <div className="section-bar">
         <h2 className="section-title">Simulation controls</h2>
         {mode && (
@@ -408,7 +408,7 @@ function PiSimControls({ machineId, live }: { machineId: number; live: ReturnTyp
   const target = typeof k.targetLoad === 'number' ? (k.targetLoad as number) : -1;
   const uv = k.underVoltage === true;
   return (
-    <section className="card sim-card">
+    <section className="card sim-card operator-only">
       <div className="section-bar">
         <h2 className="section-title">Simulated Pi controls</h2>
         <span className={`badge ${fanOk ? 'good' : 'critical'}`}>{fanOk ? '✓ Fan working' : '✕ Fan broken'}</span>

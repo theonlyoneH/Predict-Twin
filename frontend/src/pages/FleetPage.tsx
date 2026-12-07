@@ -95,7 +95,7 @@ export function FleetPage() {
         subtitle={machines ? `${machines.length} machines · scored live every 5 s` : 'Loading machines…'}
         actions={
           <div className="bar-actions">
-          <Link to="/machines/new" className="btn btn-secondary btn-md">
+          <Link to="/machines/new" className="btn btn-secondary btn-md admin-only">
             + Add machine
           </Link>
           <Segmented

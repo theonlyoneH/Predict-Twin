@@ -26,6 +26,7 @@
  * before the plant limits trip; switching the knob back on recovers within ~10 s.
  */
 import { DataType, OPCUAServer, StatusCodes, Variant, type Namespace, type UAObject, type UAVariable } from 'node-opcua';
+import { serverSecurity } from './security';
 
 const PORT = Number(process.env.DEVICES_PORT ?? 4843);
 const TICK_MS = Number(process.env.TICK_MS ?? 1000);
@@ -152,10 +153,12 @@ function expose(ns: Namespace, objects: UAObject, d: Device) {
 }
 
 async function main() {
+  const security = serverSecurity('devices');
   const server = new OPCUAServer({
     port: PORT,
     resourcePath: '/UA/PredictTwin',
     buildInfo: { productName: 'PredictTwinDevices', buildNumber: '1', buildDate: new Date() },
+    ...security.options,
   });
   await server.initialize();
   const space = server.engine.addressSpace!;
@@ -177,6 +180,7 @@ async function main() {
   tick();
   const timer = setInterval(tick, TICK_MS);
   await server.start();
+  console.log(`[devices] OPC UA security: ${security.summary}`);
   console.log(`[devices] OPC UA server at ${server.getEndpointUrl()} — ${devices.map((d) => d.name).join(', ')}`);
 
   const shutdown = async () => {

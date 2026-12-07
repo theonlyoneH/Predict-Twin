@@ -90,7 +90,7 @@ export class FleetManager extends EventEmitter {
   }
 
   private createDriver(c: ConnectionConfig): Driver {
-    const d: Driver = c.kind === 'opcua' ? new OpcUaDriver(c.config.endpoint) : c.kind === 'modbus' ? new ModbusDriver(c.config) : new IoTCoreDriver(c.config);
+    const d: Driver = c.kind === 'opcua' ? new OpcUaDriver(c.config.endpoint, c.config) : c.kind === 'modbus' ? new ModbusDriver(c.config) : new IoTCoreDriver(c.config);
     d.on('sample', (s: Sample) => {
       const row = this.merger.push(s.machineId, s.key, s.value, s.severity, s.ts);
       if (row) this.emitRow(row);
@@ -216,7 +216,7 @@ export class FleetManager extends EventEmitter {
     const d = this.drivers.get(connectionId)?.driver;
     if (d instanceof OpcUaDriver && d.isConnected()) return d.addSimulatedPump(name, wearRate);
     // No machine uses this connection yet: one-shot session.
-    const tmp = new OpcUaDriver(c.config.endpoint);
+    const tmp = new OpcUaDriver(c.config.endpoint, c.config);
     try {
       await Promise.race([tmp.start([]), new Promise((_, rej) => setTimeout(() => rej(new DeviceUnavailableError('simulator not reachable')), 6000))]);
       await tmp.addSimulatedPump(name, wearRate);
@@ -237,7 +237,7 @@ export class FleetManager extends EventEmitter {
     if (c.kind !== 'opcua') throw new DeviceUnavailableError('only OPC UA connections can be browsed');
     const d = this.drivers.get(connectionId)?.driver;
     if (d instanceof OpcUaDriver && d.isConnected()) return d.browse(nodeId);
-    const r = await probeOpcUa(c.config.endpoint, nodeId);
+    const r = await probeOpcUa(c.config.endpoint, nodeId, c.config);
     if (!r.ok) throw new DeviceUnavailableError(r.error);
     return r.nodes;
   }

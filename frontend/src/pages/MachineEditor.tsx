@@ -421,10 +421,52 @@ function ConnectionPicker({
             </select>
           </label>
           {draft.kind === 'opcua' && (
-            <label className="field span-2">
-              <span>Endpoint URL</span>
-              <input value={String(draft.config.endpoint ?? '')} onChange={(e) => setCfg('endpoint', e.target.value)} placeholder="opc.tcp://192.168.1.50:4840/UA/PredictTwin" />
-            </label>
+            <>
+              <label className="field span-2">
+                <span>Endpoint URL</span>
+                <input value={String(draft.config.endpoint ?? '')} onChange={(e) => setCfg('endpoint', e.target.value)} placeholder="opc.tcp://192.168.1.50:4840/UA/PredictTwin" />
+              </label>
+              <label className="field">
+                <span>Security</span>
+                <select
+                  value={String(draft.config.securityMode ?? '')}
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    onDraft({
+                      ...draft,
+                      config: { ...draft.config, securityMode: mode || undefined, securityPolicy: mode === 'None' ? 'None' : mode ? (draft.config.securityPolicy && draft.config.securityPolicy !== 'None' ? draft.config.securityPolicy : 'Basic256Sha256') : undefined },
+                    });
+                  }}
+                >
+                  <option value="">Backend default</option>
+                  <option value="None">None (no encryption)</option>
+                  <option value="Sign">Sign</option>
+                  <option value="SignAndEncrypt">Sign &amp; encrypt (recommended)</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Security policy</span>
+                <select
+                  value={String(draft.config.securityPolicy ?? '')}
+                  disabled={!draft.config.securityMode || draft.config.securityMode === 'None'}
+                  onChange={(e) => setCfg('securityPolicy', e.target.value)}
+                >
+                  {!draft.config.securityMode && <option value="">Backend default</option>}
+                  {draft.config.securityMode === 'None' && <option value="None">None</option>}
+                  <option value="Basic256Sha256">Basic256Sha256</option>
+                  <option value="Aes128_Sha256_RsaOaep">Aes128_Sha256_RsaOaep</option>
+                  <option value="Aes256_Sha256_RsaPss">Aes256_Sha256_RsaPss</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>User name (optional)</span>
+                <input autoComplete="off" value={String(draft.config.username ?? '')} onChange={(e) => setCfg('username', e.target.value)} placeholder="anonymous" />
+              </label>
+              <label className="field">
+                <span>Password</span>
+                <input type="password" autoComplete="new-password" value={String(draft.config.password ?? '')} disabled={!draft.config.username} onChange={(e) => setCfg('password', e.target.value)} />
+              </label>
+            </>
           )}
           {draft.kind === 'modbus' && (
             <>

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { QueryTypes, type Transaction } from 'sequelize';
 import { sequelize } from '../models';
-import type { ConnectionConfig, ConnectionKind, MachineConfig, SensorConfig } from './types';
+import { OPCUA_POLICIES, type ConnectionConfig, type ConnectionKind, type MachineConfig, type SensorConfig } from './types';
 
 export class ValidationError extends Error {}
 
@@ -51,7 +51,22 @@ export function validateConnection(kind: unknown, config: unknown): { kind: Conn
   const c = (config ?? {}) as Record<string, unknown>;
   if (kind === 'opcua') {
     if (typeof c.endpoint !== 'string' || !/^opc\.tcp:\/\/[^\s]+$/.test(c.endpoint)) throw new ValidationError('OPC UA endpoint must look like opc.tcp://host:4840/path');
-    return { kind, config: { endpoint: c.endpoint.trim() } };
+    const out: Record<string, unknown> = { endpoint: c.endpoint.trim() };
+    if (c.securityMode != null && c.securityMode !== '') {
+      if (!['None', 'Sign', 'SignAndEncrypt'].includes(String(c.securityMode))) throw new ValidationError('OPC UA security mode must be None, Sign or SignAndEncrypt');
+      out.securityMode = c.securityMode;
+    }
+    if (c.securityPolicy != null && c.securityPolicy !== '') {
+      if (!(OPCUA_POLICIES as readonly string[]).includes(String(c.securityPolicy))) throw new ValidationError(`OPC UA security policy must be one of ${OPCUA_POLICIES.join(', ')}`);
+      out.securityPolicy = c.securityPolicy;
+    }
+    if ((out.securityMode ?? 'None') !== 'None' && out.securityPolicy === 'None') throw new ValidationError('Sign / SignAndEncrypt need a security policy other than None');
+    if (out.securityMode === 'None' && out.securityPolicy && out.securityPolicy !== 'None') throw new ValidationError('security mode None needs security policy None');
+    if (typeof c.username === 'string' && c.username.trim()) {
+      out.username = c.username.trim().slice(0, 120);
+      if (typeof c.password === 'string') out.password = c.password.slice(0, 200);
+    }
+    return { kind, config: out };
   }
   if (kind === 'modbus') {
     if (typeof c.host !== 'string' || !c.host.trim()) throw new ValidationError('Modbus host is required');

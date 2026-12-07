@@ -1,4 +1,4 @@
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { WsMessage } from './types';
 
@@ -6,8 +6,9 @@ import type { WsMessage } from './types';
  * WebSocket endpoint at /ws. Broadcasts every message to every client; each
  * message carries machineId so clients filter for the machine(s) they show.
  */
-export function createWsHub(server: Server, onConnect: () => WsMessage[]) {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+export function createWsHub(server: Server, allow: (req: IncomingMessage) => boolean, onConnect: () => WsMessage[]) {
+  // verifyClient rejects the upgrade with 401 when the request carries no valid session
+  const wss = new WebSocketServer({ server, path: '/ws', verifyClient: ({ req }: { req: IncomingMessage }) => allow(req) });
   const alive = new WeakMap<WebSocket, boolean>();
 
   wss.on('connection', (socket) => {

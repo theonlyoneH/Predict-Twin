@@ -68,7 +68,7 @@ export function MachinesPage() {
         title="Machines"
         subtitle="Add machines, edit their sensors and manage the connections they are read through"
         actions={
-          <Link to="/machines/new" className="btn btn-primary btn-md">
+          <Link to="/machines/new" className="btn btn-primary btn-md admin-only">
             + Add machine
           </Link>
         }
@@ -130,7 +130,7 @@ export function MachinesPage() {
                       </td>
                       <td>{!m.enabled ? '—' : f?.modelStatus === 'ready' ? '✓ scoring' : f?.modelStatus === 'untrained' ? '▲ learning' : '—'}</td>
                       <td>
-                        <div className="row-actions">
+                        <div className="row-actions admin-only">
                           <Button size="sm" onClick={() => nav(`/machines/${m.id}/edit`)}>
                             Edit
                           </Button>

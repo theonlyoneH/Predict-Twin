@@ -30,6 +30,7 @@ import {
   standardUnits,
 } from 'node-opcua';
 import { DEMO_SPEED_FACTOR, MachineConfig, MachineSim, Tick, isMode, parseMachines } from './degradation';
+import { serverSecurity } from './security';
 
 const PORT = Number(process.env.OPCUA_PORT ?? 4840);
 const TICK_MS = Number(process.env.TICK_MS ?? 1000);
@@ -163,10 +164,12 @@ async function main(): Promise<void> {
   const speedFactor = process.env.SPEED_FACTOR ? Number(process.env.SPEED_FACTOR) : undefined;
   const sims = configs.map((c) => new MachineSim(c, { speedFactor }));
 
+  const security = serverSecurity('simulator');
   const server = new OPCUAServer({
     port: PORT,
     resourcePath: '/UA/PredictTwin',
     buildInfo: { productName: 'PredictTwinSimulator', buildNumber: '2', buildDate: new Date() },
+    ...security.options,
   });
   await server.initialize();
 
@@ -231,6 +234,7 @@ async function main(): Promise<void> {
   }, TICK_MS);
 
   await server.start();
+  console.log(`[sim] OPC UA security: ${security.summary}`);
   console.log(`[sim] OPC UA server listening at ${server.getEndpointUrl()}`);
   console.log(
     `[sim] machines ${configs.map((c) => c.name).join(', ')} from ${MACHINES_FILE}; ` +

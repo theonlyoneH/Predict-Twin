@@ -32,8 +32,22 @@ const t0 = Date.now();
 const el = () => `${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s`;
 const log = (m: string) => console.log(`[smoke ${el()}] ${m}`);
 
+// With auth on, sign in with PT_USER (default admin) / PT_PASSWORD.
+let AUTH: Record<string, string> = {};
+async function login(): Promise<void> {
+  if (!process.env.PT_PASSWORD) return;
+  const res = await fetch(BASE + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: process.env.PT_USER ?? 'admin', password: process.env.PT_PASSWORD }),
+  });
+  const b = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+  if (!res.ok || !b.token) throw new Error(`login failed: ${res.status} ${b.error ?? ''}`);
+  AUTH = { Authorization: `Bearer ${b.token}` };
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(BASE + path, { ...init, headers: { 'Content-Type': 'application/json' } });
+  const res = await fetch(BASE + path, { ...init, headers: { 'Content-Type': 'application/json', ...AUTH } });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`${init?.method ?? 'GET'} ${path}: ${res.status} ${JSON.stringify(body)}`);
   return body as T;
@@ -70,6 +84,7 @@ async function freshHealth(id: number, afterMs: number, pred: (h: number) => boo
 }
 
 async function main() {
+  await login();
   const fleet = await api<{ id: number; name: string; available: boolean }[]>('/api/fleet');
   const m = fleet.find((x) => x.name === MACHINE);
   if (!m) throw new Error(`machine ${MACHINE} not found`);

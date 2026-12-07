@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { AuthGate, useAuth } from './auth';
 import { ToastHost } from './components/Alerts';
 import { Shell } from './components/Shell';
 import { ConfirmProvider, EmptyState } from './components/ui';
@@ -11,6 +12,9 @@ import { MachinesPage } from './pages/MachinesPage';
 
 function Routed() {
   const names = useMachineNames();
+  const { user, enabled } = useAuth();
+  // CSS hides .admin-only / .operator-only controls for lower roles (the API refuses them anyway)
+  document.body.dataset.role = enabled ? (user?.role ?? 'viewer') : 'admin';
   return (
     <ToastHost names={names}>
       <Shell>
@@ -32,11 +36,13 @@ function Routed() {
 export default function App() {
   return (
     <BrowserRouter>
+      <AuthGate>
       <ConfirmProvider>
         <FleetProvider>
           <Routed />
         </FleetProvider>
       </ConfirmProvider>
+      </AuthGate>
     </BrowserRouter>
   );
 }

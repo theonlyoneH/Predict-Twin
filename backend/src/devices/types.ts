@@ -5,8 +5,17 @@
 
 export type ConnectionKind = 'opcua' | 'modbus' | 'iotcore';
 
+export type OpcUaSecurityMode = 'None' | 'Sign' | 'SignAndEncrypt';
+export const OPCUA_POLICIES = ['None', 'Basic256Sha256', 'Aes128_Sha256_RsaOaep', 'Aes256_Sha256_RsaPss'] as const;
+export type OpcUaSecurityPolicy = (typeof OPCUA_POLICIES)[number];
 export interface OpcUaConnConfig {
   endpoint: string;
+  /** Omitted: OPCUA_SECURITY_MODE / OPCUA_SECURITY_POLICY from the backend environment (default None). */
+  securityMode?: OpcUaSecurityMode;
+  securityPolicy?: OpcUaSecurityPolicy;
+  /** User name login on the server; omitted = anonymous (or OPCUA_USER / OPCUA_PASSWORD). */
+  username?: string;
+  password?: string;
 }
 export interface ModbusConnConfig {
   host: string;
