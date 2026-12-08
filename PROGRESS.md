@@ -1,5 +1,25 @@
 # Predict-Twin: Progress Report
 
+## ▶ v1.1 in progress: 8 Dec 2026 (frontend branch)
+
+Two agents work on separate branches (task list: `AGENT_TASKS.md`); nothing is merged into `main` yet.
+
+| Task | What was done | Tested |
+|---|---|---|
+| B1 Demo rehearsal | DEMO.md flow walked **against the live API** (M1 degrade → AI warning 46 s, plant alarm 271 s, failure 305 s; reset 31 s back to 100 %; LASER1 dirty lens; secure connection; add machine; twin upload / preview; text → 3D in 89 s). One frontend bug fixed, DEMO.md corrected, no backend bugs | ⚠ API level only: **not clicked through in a browser** (no browser tool) |
+| B2 Wizard twin step + fleet previews | Same API walk: auto twin, `.glb` upload, preview saved and served, generated model stored | ⚠ API level only, see the click list below |
+| B3 Frontend tests | Vitest + Testing Library, wired into `npm test` | ✅ 72 frontend tests; full `npm test` 211 tests pass |
+| B4 UI for A1 / A2 | Long-term health card, RUL "from N days of history", Users page, Account page | ✅ unit tests; contract checked against `feat/v1.1-backend` on a copy of the database |
+| B5 Docs | CHANGELOG, this section, DEMO.md | REPORT.md waits for A3 / A5 (load-test table) |
+
+**Still to click through in a browser** (the UI path, which no test covers): login page → fleet → M1 Settings → Demo
+speed → Start degrading (toast, amber windings, RUL range, dashed plant-limit marker) → Alerts → acknowledge →
+Reset; LASER1 → Get the lens dirty → Clean lens; Add machine → Custom → Sign & encrypt → Test connection → sensors →
+Create → twin step: auto twin, Upload `.glb`, Generate with AI (text and photo), Place two parts → Finish; fleet card
+shows the saved preview; with the backend branch: Users page and long-term health card.
+
+---
+
 ## ▶ Current status: 8 Dec 2026 (v1.0)
 
 **Where we are:** all planned phases are built, tested and committed on `main`: Phase 1 (pipeline + model),
