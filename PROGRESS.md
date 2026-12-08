@@ -1,26 +1,38 @@
 # Predict-Twin: Progress Report
 
-## ▶ v1.1 in progress: 8 Dec 2026 (frontend branch)
+## ▶ Current status: 9 Dec 2026 (v1.1, merged on `main`)
 
-Two agents work on separate branches (task list: `AGENT_TASKS.md`); nothing is merged into `main` yet.
+Built by two agents in parallel (task split and hand-off notes: [AGENT_TASKS.md](AGENT_TASKS.md)), merged on
+8-9 Dec 2026. Results are in [REPORT.md](REPORT.md) §5.2, §5.5, §7 and §8.
 
 | Task | What was done | Tested |
 |---|---|---|
-| B1 Demo rehearsal | DEMO.md flow walked **against the live API** (M1 degrade → AI warning 46 s, plant alarm 271 s, failure 305 s; reset 31 s back to 100 %; LASER1 dirty lens; secure connection; add machine; twin upload / preview; text → 3D in 89 s). One frontend bug fixed, DEMO.md corrected, no backend bugs | ⚠ API level only: **not clicked through in a browser** (no browser tool) |
-| B2 Wizard twin step + fleet previews | Same API walk: auto twin, `.glb` upload, preview saved and served, generated model stored | ⚠ API level only, see the click list below |
-| B3 Frontend tests | Vitest + Testing Library, wired into `npm test` | ✅ 72 frontend tests; full `npm test` 211 tests pass |
-| B4 UI for A1 / A2 | Long-term health card, RUL "from N days of history", Users page, Account page | ✅ unit tests; contract checked against `feat/v1.1-backend` on a copy of the database |
-| B5 Docs | CHANGELOG, this section, DEMO.md | REPORT.md waits for A3 / A5 (load-test table) |
+| A1 Real-speed RUL | 10-minute health history (migration 010), RUL fitted on it at real speed; `GET /api/machines/:id/health/history`; `rulSource` on every health row | ✅ pytest + vitest; evaluation: median error 18 %, 80 % range covers truth 76 % (synthetic) |
+| A2 Users in the database | users table (migration 011, scrypt hashes), admin API `/api/users`, own password change, sessions end on role / password change | ✅ 25 auth tests; live incl. restart |
+| A3 HTTPS | nginx on 8443 with a self-signed certificate made on first start, HTTP redirects, Secure cookie | ✅ full Docker stack: redirect, HTTPS, 401, Secure cookie, smoke test |
+| A4 OPC UA certificate trust | servers in the stack trust clients only after `npm run opcua:trust`; PKI folders are volumes | ✅ end-to-end test with a real server and client |
+| A5 Load test | `scripts/loadtest.ts`, 25-200 pumps; found and fixed a scoring overload (all requests at once) | ✅ 200 pumps: 0 → 200 scored, median delay 7 s |
+| B1 / B2 Demo rehearsal, wizard twin step | whole DEMO.md flow driven through the API; 1 frontend bug fixed; DEMO.md corrected | ⚠ API level only, not clicked through in a browser |
+| B3 Frontend tests | Vitest + Testing Library, 72 tests, in `npm test` and CI | ✅ |
+| B4 UI for A1 / A2 | long-term health card, "from N days of history", Users page, Account page | ✅ unit tests + checked against the real backend |
+| B5 Docs | CHANGELOG, DEMO.md, REPORT.md, this file | ✅ |
 
-**Still to click through in a browser** (the UI path, which no test covers): login page → fleet → M1 Settings → Demo
-speed → Start degrading (toast, amber windings, RUL range, dashed plant-limit marker) → Alerts → acknowledge →
-Reset; LASER1 → Get the lens dirty → Clean lens; Add machine → Custom → Sign & encrypt → Test connection → sensors →
-Create → twin step: auto twin, Upload `.glb`, Generate with AI (text and photo), Place two parts → Finish; fleet card
-shows the saved preview; with the backend branch: Users page and long-term health card.
+### Next tasks
+
+- [ ] Click through the UI once in a browser (list below): the only path no test covers
+- [ ] Data retention for readings / health scores (about 500 MB per hour at 200 machines)
+- [ ] More than ~250 machines: second scorer worker or score only new readings
+- [ ] Decide on the unused 3.8 GB `model.fp16.ckpt` in the Hugging Face cache
+
+**Browser click-through:** login → fleet → M1 Settings → Demo speed → Start degrading (toast, amber windings, RUL
+range, dashed plant-limit marker) → Alerts → acknowledge → Reset; LASER1 → Get the lens dirty → Clean lens; Add
+machine → Custom → Sign & encrypt → Test connection → sensors → Create → twin step: auto twin, Upload `.glb`, Generate
+with AI (text and photo), Place two parts → Finish; fleet card shows the saved preview; Users page; long-term health
+card; Docker stack at https://localhost:8443.
 
 ---
 
-## ▶ Current status: 8 Dec 2026 (v1.0)
+## v1.0 status: 8 Dec 2026
 
 **Where we are:** all planned phases are built, tested and committed on `main`: Phase 1 (pipeline + model),
 Phase 2 / 2B (live scoring, alerts, multi-machine, configurable machines, Raspberry Pi, new UI), v0.8 (3D twins and
@@ -32,7 +44,7 @@ are written up in [REPORT.md](REPORT.md); the review walkthrough is [DEMO.md](DE
 | | Command | Open |
 |---|---|---|
 | Local (development / demo) | `npm run db`, then `npm run dev` (7 services incl. the GPU 3D generator), once: `npm run setup` | http://localhost:5173 |
-| Whole stack in Docker | `npm run stack` (needs `AUTH_ADMIN_PASSWORD` in `.env`) | http://localhost:8080 |
+| Whole stack in Docker | `npm run stack` (needs `AUTH_ADMIN_PASSWORD` in `.env`) | https://localhost:8443 (http://localhost:8080 redirects) |
 
 Switching from Docker back to local: run `npm run setup` once (points the demo connections back to localhost).
 Don't generate 3D models while the Docker stack runs: the laptop runs out of RAM (`npm run stack:down` first).

@@ -1,6 +1,6 @@
 # Predict-Twin: final report
 
-*Predictive-maintenance digital twin. Status: December 2026, release v1.0.*
+*Predictive-maintenance digital twin. Status: December 2026, release v1.1.*
 
 ## 1. Summary
 
@@ -11,8 +11,10 @@ digital twin shows which part of the machine is affected.
 
 On the motor-pump test bench the AI early warning fires **≈ 160 days before failure** (real-time equivalent), while
 the plant's fixed alarm limits fire only **5-16 days** before failure. It raised **no false alarms** in 26 hours of
-healthy data. The whole stack runs from one command (`npm run dev` or `npm run stack` in Docker). It has login
-with roles and encrypted OPC UA, and is covered by 139 unit tests, an end-to-end test and CI.
+healthy data. The whole stack runs from one command (`npm run dev` or `npm run stack` in Docker, served over HTTPS).
+It has login with roles and a user database, encrypted OPC UA with explicit certificate trust, and is covered by
+230 unit tests, an end-to-end test and CI. Version 1.1 adds remaining useful life at real speed (from a
+10-minute health history) and a load test: one laptop scores **200 machines** with a median delay of 7 s.
 
 ## 2. Problem and goal
 
@@ -116,6 +118,19 @@ The end-to-end smoke test drives the real stack: simulator → OPC UA → backen
 - **Held-out pipeline cycles:** the error is larger late in life (5-10 days), and the range misses there. The
   calibration was done on synthetic cycles only.
 
+**At real speed (v1.1).** The table above uses the fast simulator, where a whole wear cycle fits in the 5-minute
+scoring window. At real speed that window holds no trend, so the backend now keeps health averaged per 10 minutes
+(`health_history`) since the last reset, model training or speed change, and the RUL fit runs on that history.
+Evaluation (`ml/evaluate_rul_history.py`, `ml/reports/rul_history.md`): 300 held-out estimates on slow synthetic
+cycles (2-14 days of wear) with a daily load cycle, slow drift and three wear shapes, two of which the fit does not
+model.
+
+- Median relative error **18 %**; the 80 % range covers the truth **76 %** of the time (band factor calibrated on
+  separate cycles).
+- The 5-minute window alone gives an estimate in only 12 % of cases, and those are off by about 90 %.
+- **Weakness:** with sharply accelerating wear the estimate is too optimistic around mid-life (up to 2x too long);
+  in the last 30 % of life it is accurate. Still synthetic data, not run-to-failure histories.
+
 ### 5.3 External check: AI4I 2020 (UCI, 10,000 rows, 339 failures)
 
 | Detector (trained on healthy rows only) | ROC-AUC | PR-AUC |
@@ -133,6 +148,25 @@ The end-to-end smoke test drives the real stack: simulator → OPC UA → backen
 | Vibration sensor over Modbus TCP (ifm AL1342 emulator, v0.7) | Bearing wear | AI alert at +42 s, ISO vibration limit at +366 s (demo speed) |
 | Same sensor over ifm IoT Core JSON (v0.7) | Bearing wear | AI alert at +47 s, ISO limit at +366 s |
 
+### 5.5 Load test (v1.1)
+
+`scripts/loadtest.ts` registers 25-200 simulated pumps against a separate simulator, backend and scorer, all on one
+Windows laptop (16 GB RAM), and measures 3 minutes per step. Full table: `scripts/loadtest-results.md`.
+
+| Pumps | Readings stored / s | Health scores / s | Pumps scored | Scoring delay (median) | Scorer CPU |
+|---|---|---|---|---|---|
+| 50 (before fix) | 49.2 of 50 | 10.4 | 50 / 50 | 146 s | 57 % |
+| 200 (before fix) | 198.9 of 200 | **0** | **0 / 200** | never | 100 % |
+| **200 (after fix)** | 197.8 of 200 | **193.5** | **200 / 200** | **7 s** | 78 % |
+
+- **Found and fixed:** the scoring worker sent every machine's request to the scorer at the same moment. They queued
+  past the 4 s timeout, so the backend threw the answers away and backed off while the scorer still did the work. It
+  now keeps at most 4 requests in flight (`SCORE_CONCURRENCY`).
+- Ingest, the database and the API were never the limit (GET /fleet stayed at 10-47 ms).
+- The scorer (one Python process) is the next limit: at 78 % of a core, about 250 pumps per process. More need a
+  second uvicorn worker, or scoring only the new readings instead of the whole 5-minute window.
+- The database grows about **500 MB per hour** at 200 pumps (1 reading and 1 health row per pump per second).
+
 ## 6. Digital twin
 
 Every machine gets a 3D twin. There are three ways it can be built:
@@ -149,17 +183,23 @@ Fleet cards show a stored preview image of large models instead of downloading t
 
 ## 7. Engineering
 
-- **Tests:** 109 TypeScript unit tests (simulator, backend, Pi agent) and 30 Python tests. They cover physics,
-  merging, scoring worker, alert engine, auth, OPC UA security settings, notifications, twin pipeline, scoring v2 and
-  RUL. There is also the end-to-end smoke test.
-- **CI:** GitHub Actions runs type checks and tests per package, the frontend build, pytest, and the whole Docker
-  stack with the smoke test.
+- **Tests:** 195 TypeScript unit tests (simulator, backend, Pi agent, frontend) and 35 Python tests. They
+  cover physics, merging, scoring worker, alert engine, auth and users, OPC UA security and certificate trust,
+  notifications, twin pipeline, scoring v2, RUL and the frontend (login, roles, alerts, wizard, RUL and history
+  cards, Users page). There is also the end-to-end smoke test and the load test.
+- **CI:** GitHub Actions runs type checks and tests per package, the frontend tests and build, pytest, and the whole
+  Docker stack over HTTPS with the smoke test.
 - **Security:**
   - Login with three roles, checked on every API route and on the WebSocket. Sessions are signed HttpOnly SameSite
     cookies, or Bearer tokens for scripts. Repeated failed logins lock the address out.
+  - Users live in the database with scrypt password hashes; admins manage them in the app. Changing a role or
+    password, or deleting a user, ends their sessions at once. `.env` users stay the way back in.
+  - The Docker stack is served over HTTPS (self-signed certificate made on first start, or your own); HTTP
+    redirects, and the session cookie is Secure.
   - CORS is closed by default.
   - OPC UA supports Sign/SignAndEncrypt (Basic256Sha256, Aes128/Aes256) with user login. The simulators can refuse
-    unencrypted and anonymous sessions. Stored OPC UA passwords are never returned by the API.
+    unencrypted and anonymous sessions. Stored OPC UA passwords are never returned by the API. In the Docker stack
+    the servers trust a client certificate only after an administrator approves it once (`npm run opcua:trust`).
 - **Deployment:** Dockerfiles for every service, `npm run stack`, healthchecks, and nginx as a same-origin reverse
   proxy.
 
@@ -171,31 +211,35 @@ Fleet cards show a stored preview image of large models instead of downloading t
    Smoothed per-sensor 3σ rules are therefore about as early as the AI here; the AI's advantage in this setting is
    having no false alarms.
 3. **RUL needs a trend and a long enough history.**
-   - At real speed, the 5-minute scoring window holds no trend. A plant deployment must feed the RUL fit a longer,
-     downsampled health history.
-   - The 80 % range was calibrated on synthetic cycles only, and misses late in life on the pipeline cycles.
+   - At real speed RUL comes from the 10-minute history and needs at least 2 hours of decline.
+   - Both 80 % ranges were calibrated on synthetic cycles only. The fast-simulator range misses late in life on the
+     pipeline cycles; the real-speed estimate is too optimistic mid-life when wear accelerates sharply.
 4. **Hardware is mostly emulated.** The Pi agent runs on a real Pi, but the pump, PCB, laser sensor and ifm masters are
-   simulated. No real PLC was connected and no load test was run.
-5. **Security gaps:**
-   - There is no HTTPS inside the stack; put a TLS proxy in front.
-   - Users are defined in environment variables, not a user database.
-   - OPC UA servers trust new client certificates automatically unless `OPCUA_AUTO_ACCEPT_CERTS=false` is set.
-6. **Scoring stays in Python:**
+   simulated. No real PLC was connected. The load test ran every part on one laptop.
+5. **Scale and storage:**
+   - One scorer process handles about 250 machines; more need more scorer workers.
+   - Nothing deletes old readings or health scores yet: about 500 MB per hour at 200 machines.
+6. **Security gaps:**
+   - The self-signed certificate makes browsers warn once; use a real certificate for a plant network.
+   - No single sign-on; outside the Docker stack, local development (`npm run dev`) runs over plain HTTP.
+   - Local development keeps auto-trusting OPC UA client certificates for convenience.
+7. **Scoring stays in Python:**
    - ONNX export was deliberately not done. Scoring is more than the forest (rolling medians, isotonic calibration,
      Mahalanobis, RUL), so porting it would duplicate the maths in two languages.
    - The FastAPI service is tested, and the backend handles it being down: it raises a system alert and resumes
      scoring when the service returns.
-7. **Licences of the generators:**
+8. **Licences of the generators:**
    - Hunyuan3D-2 (Tencent Hunyuan 3D 2.0 Community License) is not valid in the EU, UK or South Korea.
    - SD-Turbo has Stability AI's licence terms.
    - Both are fine for this academic project; check them before any commercial use.
 
 ## 9. Possible next steps
 
-- Store a downsampled health history and feed it to the RUL fit (real-speed RUL).
-- Collect real run-to-failure data (e.g. a bearing test rig) to calibrate graded health and the RUL range.
-- Connect a real PLC (OPC UA) and run load tests with hundreds of machines.
-- HTTPS and a user database (or SSO).
+- Collect real run-to-failure data (e.g. a bearing test rig) to calibrate graded health and both RUL ranges.
+- Connect a real PLC (OPC UA).
+- Data retention: keep per-second data for days, the 10-minute history for years.
+- Score only new readings and run several scorer workers, for more than ~250 machines.
+- Single sign-on, and a real certificate in front of the stack.
 
 ## 10. How to reproduce
 
@@ -205,5 +249,5 @@ npm run setup                    # demo machines PI1, PCB1, LASER1
 npm test                         # all unit tests
 npm run smoke                    # end-to-end test (~6 min)
 cd ml && python evaluate.py      # regenerates ml/reports/eval_v2.md
-npm run stack                    # whole stack in Docker: http://localhost:8080 (needs .env, see .env.example)
+npm run stack                    # whole stack in Docker: https://localhost:8443 (needs .env, see .env.example)
 ```

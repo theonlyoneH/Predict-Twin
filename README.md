@@ -36,7 +36,7 @@ Other data sources (one driver per connection, any sensor set per machine):
   any Modbus TCP / ifm IoT Core device     ──────────▶   ┘   (new machines: learn baseline → Train → scored)
 ```
 
-## Status: v1.0 (Phase 3 done)
+## Status: v1.1
 
 | Item | Status |
 |---|---|
@@ -48,7 +48,7 @@ Other data sources (one driver per connection, any sensor set per machine):
 | Alert engine (AI, plant limits, system), acknowledge / resolve / auto-resolve, webhook | ✅ |
 | Fleet page, machine page, digital twin, health chart with alert markers, alerts page, toasts | ✅ |
 | Evaluation report (lead time over 20+ cycles, false alarms per hour, Spearman ρ, AI4I) | ✅ |
-| Tests: 101 unit tests (simulator 9, backend 62, pi-agent 4, Python 26) + end-to-end smoke test (passed, 7 Dec 2026) | ✅ |
+| Tests: 230 unit tests (simulator 10, backend 109, pi-agent 4, frontend 72, Python 35) + end-to-end smoke test (passed, 9 Dec 2026, Docker stack over HTTPS) + load test (200 machines) | ✅ |
 | **Phase 2B:** UI/UX overhaul (sidebar, back button, tabs, events timeline, CSV, bulk alert actions) | ✅ |
 | **Phase 2B:** add/edit/delete machines from the UI, any sensors, OPC UA / Modbus TCP / ifm IoT Core | ✅ |
 | **Phase 2B:** Raspberry Pi 4B agent + load-aware model | ✅ |
@@ -59,6 +59,9 @@ Other data sources (one driver per connection, any sensor set per machine):
 | **v1.0:** email (SMTP) and SMS (Twilio) alerts next to the webhook | ✅ |
 | **v1.0:** Dockerfiles for every service, `npm run stack`, GitHub Actions CI with an end-to-end run | ✅ |
 | **v1.0:** text → 3D on your GPU, twin step in the add-machine wizard, light fleet previews | ✅ |
+| **v1.1:** remaining useful life at real speed from a 10-minute health history, long-term health chart | ✅ |
+| **v1.1:** users in the database (Users and Account pages), HTTPS for the Docker stack, explicit OPC UA certificate trust | ✅ |
+| **v1.1:** load test: 200 machines scored on one laptop, 7 s median delay (`scripts/loadtest-results.md`) | ✅ |
 | ONNX scoring in Node | ✗ not planned: see [REPORT.md](REPORT.md) §8 |
 
 ## Prerequisites
@@ -87,7 +90,7 @@ npm run smoke   # end-to-end check against the running stack (~7 min); with logi
 ```bash
 cp .env.example .env    # set AUTH_ADMIN_PASSWORD (and optionally operator/viewer passwords, SMTP, Twilio)
 npm run stack           # builds and starts Postgres, simulators, Pi agent, scorer, backend, nginx + UI
-                        # -> http://localhost:8080 (log in as admin); npm run stack:logs / stack:down
+                        # -> https://localhost:8443 (self-signed: accept once; :8080 redirects; log in as admin); npm run stack:logs / stack:down
 ```
 
 The photo/text → 3D generator needs the host GPU and stays outside Docker (`npm run twin-gen`).

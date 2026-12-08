@@ -8,7 +8,7 @@ Pick **one** way to run it:
 |---|---|---|
 | Start | `npm run db`, then `npm run dev` (also starts `twin-gen` if installed) | `npm run stack` (needs `.env` with `AUTH_ADMIN_PASSWORD`) |
 | Demo machines | `npm run setup` once (adds PI1, PCB1, LASER1) | done by the `setup` container |
-| UI | http://localhost:5173 | http://localhost:8080 |
+| UI | http://localhost:5173 | https://localhost:8443 (self-signed certificate: accept it once; http://localhost:8080 redirects) |
 
 1. Log in as **admin**. Docker reads the password from the root `.env`; `npm run dev` reads **only** `backend/.env`, and
    with no `AUTH_ADMIN_PASSWORD` there the local stack has **no login page** (it opens straight on the fleet). To show the

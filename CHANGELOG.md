@@ -1,11 +1,19 @@
 # Changelog
 
-## v1.1 (in progress, frontend branch `feat/v1.1-frontend`)
-
-Backend items (real-speed RUL history, users in the database, HTTPS, OPC UA certificate trust, load test) are on
-`feat/v1.1-backend` and are listed here once merged.
+## v1.1 (9 Dec 2026)
 
 ### Added
+- **Remaining useful life at real speed:** health averaged per 10 minutes (`health_history`, migration 010) since the
+  last reset, model training or speed change; the scorer fits RUL on it when the 5-minute window has no trend.
+  `GET /api/machines/:id/health/history`; health rows carry `rulSource` (`history` | `window`). Evaluation:
+  `ml/evaluate_rul_history.py`.
+- **Users in the database** (migration 011): scrypt password hashes, admin API `/api/users`, `POST /api/auth/password`;
+  `.env` users are copied in at start and stay managed in `.env`; role / password changes end that user's sessions.
+- **HTTPS in the Docker stack:** https://localhost:8443 with a self-signed certificate made on first start
+  (`TLS_HOSTS` for extra names); http://localhost:8080 redirects; Secure session cookie.
+- **OPC UA certificate trust:** in the stack the servers trust a client only after `npm run opcua:trust`
+  (`scripts/opcua-trust.mjs`); server PKI folders are Docker volumes.
+- **Load test:** `scripts/loadtest.ts`, results in `scripts/loadtest-results.md`.
 - **Frontend tests:** Vitest + Testing Library in jsdom, 72 tests for the login flow, role-aware controls (with the real
   role rule from `styles.css`), alerts list and toasts, add-machine wizard and machine editor, remaining-useful-life
   card, long-term health card, Users and Account pages and the API client. `npm test` in `frontend/`; the root
@@ -17,6 +25,9 @@ Backend items (real-speed RUL history, users in the database, HTTPS, OPC UA cert
   and your own account cannot be demoted or removed. **Account** page (`/account`) to change your own password.
 
 ### Fixed
+- **Scoring under load:** the worker sent every machine's /score request at once; they timed out in the scorer queue
+  and were thrown away (at 200 pumps nothing was scored). Now at most `SCORE_CONCURRENCY` (default 4) are in flight:
+  200 pumps scored with a 7 s median delay.
 - Add-machine wizard: a new **simulated pump** no longer keeps the pump profile's node prefix `M1` (it pointed at the
   existing M1 on the simulator); the machine name is used, as the placeholder said.
 - An expired session during a 3D model upload now brings back the login form instead of only an error text.
