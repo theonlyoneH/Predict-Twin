@@ -54,6 +54,8 @@ export interface WorkerOptions {
   windowS: number;
   timeoutMs: number;
   capacity?: number;
+  /** Most /score requests in flight at once (default 4). */
+  concurrency?: number;
   getMachines: () => ScoreMachine[];
   store: (rows: HealthResult[]) => Promise<void>;
   onHealth: (latest: HealthResult) => void;
@@ -190,18 +192,47 @@ export class ScoringWorker {
     this.epoch.set(machineId, (this.epoch.get(machineId) ?? 0) + 1);
   }
 
+  /**
+   * Score machines with at most `concurrency` requests in flight (default 4). Sending every machine at once makes
+   * the requests queue inside the scorer past the timeout: with 50 pumps the load test saw every request time out
+   * while the scorer still did all the work. If the scorer is unreachable for a whole first batch (and nothing
+   * succeeded), the rest of the pass is skipped instead of timing out machine by machine.
+   */
+  private async scoreAll(machines: ScoreMachine[]): Promise<PromiseSettledResult<void>[]> {
+    const limit = Math.max(1, this.opts.concurrency ?? 4);
+    const out: PromiseSettledResult<void>[] = [];
+    let next = 0;
+    let ok = 0;
+    let unreachable = 0;
+    const lane = async () => {
+      while (next < machines.length) {
+        if (ok === 0 && unreachable > 0) return; // scorer down: let the batch in flight finish, start no more
+        const m = machines[next++];
+        try {
+          await this.scoreMachine(m);
+          out.push({ status: 'fulfilled', value: undefined });
+          ok++;
+        } catch (reason) {
+          out.push({ status: 'rejected', reason });
+          if (reason instanceof ScorerUnreachableError) unreachable++;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, machines.length) }, lane));
+    return out;
+  }
+
   /** One scoring pass. Skipped if the previous one is still running or the scorer is in backoff. */
   async tick(): Promise<void> {
     if (this.running) return;
     if (this.now() < this.nextAttemptAt) return;
     this.running = true;
     try {
-      const jobs = this.opts
+      const due = this.opts
         .getMachines()
-        .filter((m) => m.available && m.features.length > 0 && this.bufferSize(m.id) >= this.opts.minRows)
-        .map((m) => this.scoreMachine(m));
-      if (!jobs.length) return;
-      const settled = await Promise.allSettled(jobs);
+        .filter((m) => m.available && m.features.length > 0 && this.bufferSize(m.id) >= this.opts.minRows);
+      if (!due.length) return;
+      const settled = await this.scoreAll(due);
       const unreachable = settled.filter((s) => s.status === 'rejected' && s.reason instanceof ScorerUnreachableError);
       for (const s of settled) {
         if (s.status === 'rejected' && !unreachable.includes(s)) this.log(`[scoring] ${(s.reason as Error).message}`);

@@ -247,3 +247,39 @@ describe('ScoringWorker', () => {
     await first;
   });
 });
+
+describe('ScoringWorker concurrency', () => {
+  const machines = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1, name: `P${i + 1}`, available: true, speedFactor: 51840, features: ['temperature', 'vibration', 'current', 'rpm'],
+  }));
+
+  it('keeps at most `concurrency` /score requests in flight and scores every machine', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const inner = echoScorer();
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return inner(url, init);
+    });
+    const { w, health } = makeWorker({ concurrency: 3, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (const m of machines) for (let s = 0; s < 40; s++) w.push(reading(m.id, s));
+    await w.tick();
+    expect(fetchImpl).toHaveBeenCalledTimes(10);
+    expect(peak).toBe(3);
+    expect(new Set(health.map((h) => h.machineId)).size).toBe(10);
+  });
+
+  it('stops the pass after one batch when the scorer is unreachable', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const { w, states } = makeWorker({ concurrency: 2, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    for (const m of machines) for (let s = 0; s < 40; s++) w.push(reading(m.id, s));
+    await w.tick();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(states).toEqual(['down']);
+  });
+});

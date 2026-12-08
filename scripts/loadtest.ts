@@ -209,7 +209,7 @@ async function main(): Promise<void> {
           location: 'Load test',
           profile: 'pump',
           connectionId: conn.id,
-          simulated: true,
+          simulated: false, // the pumps already exist in the simulator's machines file: plain OPC UA machines
           opcPrefix: nm,
           sensors: pump.sensors.map((s, k) => ({
             ...s,
