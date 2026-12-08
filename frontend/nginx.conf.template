@@ -1,7 +1,28 @@
+# nginx template: the official image fills in ${HTTPS_PORT} (and only variables that are set) at start.
+#
+# HTTP only redirects to HTTPS. The certificate is /etc/nginx/certs/tls.crt + tls.key: a self-signed one is made on
+# first start (docker-entrypoint.d/10-tls-cert.sh) and kept in the "certs" volume; put a real one there to replace it.
+# No HSTS header on purpose: on "localhost" it would force HTTPS for every port, including the Vite dev server.
 server {
   listen 80;
   server_name _;
+  location / {
+    return 308 https://$host:${HTTPS_PORT}$request_uri;
+  }
+}
+
+server {
+  listen 443 ssl;
+  http2 on;
+  server_name _;
   root /usr/share/nginx/html;
+
+  ssl_certificate     /etc/nginx/certs/tls.crt;
+  ssl_certificate_key /etc/nginx/certs/tls.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_prefer_server_ciphers off;
+  ssl_session_cache shared:SSL:10m;
+  ssl_session_timeout 1d;
 
   # 3D model uploads (TWIN_MAX_MB, default 60) and photos for image-to-3D
   client_max_body_size 64m;

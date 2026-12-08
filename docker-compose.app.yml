@@ -1,7 +1,8 @@
 # The whole stack in containers, on top of docker-compose.yml (PostgreSQL):
 #   cp .env.example .env    # set AUTH_ADMIN_PASSWORD
 #   npm run stack           # docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
-#   -> UI http://localhost:8080 (log in as admin), API for scripts http://localhost:4000
+#   -> UI https://localhost:8443 (self-signed certificate: accept it once; http://localhost:8080 redirects there),
+#      log in as admin; API for scripts http://localhost:4000 (local only)
 # The photo-to-3D generator (twin-gen) needs the host GPU and stays outside: run `npm run twin-gen` on the host.
 # OPC UA servers here do NOT trust new client certificates on their own (secure connections: Sign / SignAndEncrypt).
 # After switching a connection to a secure mode, trust the backend once (see scripts/opcua-trust.mjs):
@@ -63,7 +64,8 @@ services:
       TWIN_GEN_URL: ${TWIN_GEN_URL:-http://host.docker.internal:8100}
       AUTH_ADMIN_PASSWORD: ${AUTH_ADMIN_PASSWORD:?set AUTH_ADMIN_PASSWORD in .env (see .env.example)}
       TRUST_PROXY: uniquelocal
-      UI_URL: ${UI_URL:-http://localhost:8080}
+      UI_URL: ${UI_URL:-https://localhost:8443}
+      AUTH_SECURE_COOKIE: ${AUTH_SECURE_COOKIE:-true}   # the UI is served over HTTPS
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -76,8 +78,14 @@ services:
     restart: unless-stopped
     depends_on:
       backend: { condition: service_healthy }
+    environment:
+      HTTPS_PORT: ${UI_HTTPS_PORT:-8443}     # where http:// redirects to
+      TLS_HOSTS: ${TLS_HOSTS:-}              # extra names / IPs for the self-signed certificate (comma separated)
+    volumes:
+      - certs:/etc/nginx/certs               # tls.crt + tls.key; replace with a real certificate if you have one
     ports:
       - "${UI_BIND:-127.0.0.1}:${UI_PORT:-8080}:80"
+      - "${UI_BIND:-127.0.0.1}:${UI_HTTPS_PORT:-8443}:443"
 
   # One-shot: adds PI1, PCB1 and LASER1 and points the demo connections at the simulator containers.
   setup:
@@ -103,6 +111,7 @@ services:
 volumes:
   models:
   twins:
+  certs:
   pki-simulator:
   pki-devices:
   pki-pi:
