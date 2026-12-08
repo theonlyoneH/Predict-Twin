@@ -38,7 +38,7 @@ jobs:
       - run: npx vitest run
 
   frontend:
-    name: frontend (typecheck + build)
+    name: frontend (tests + typecheck + build)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -51,6 +51,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - run: npm test
       - run: npm run build
 
   python:
