@@ -5,6 +5,7 @@ import { LIMITS, thresholdRulesFor, type Rule } from './alerts/rules';
 import { buildChannels, Notifier, notifyConfigFromEnv } from './alerts/notify';
 import { AlertService } from './alerts/service';
 import { Auth, authOptionsFromEnv } from './auth';
+import { PgUserStore } from './users';
 import { config } from './config';
 import { migrate } from './db/migrate';
 import { FleetManager } from './devices/manager';
@@ -180,9 +181,10 @@ async function main(): Promise<void> {
 
   // ---- HTTP ------------------------------------------------------------------------------------
   const twins = new TwinService();
-  const auth = new Auth(authOptionsFromEnv());
-  if (!auth.enabled) console.warn('[auth] AUTH_ADMIN_PASSWORD is not set: the API is OPEN (anyone can control machines). Set it outside development.');
-  else console.log(`[auth] login required (${auth.opts.users.map((u) => `${u.name}:${u.role}`).join(', ')})`);
+  const auth = new Auth(authOptionsFromEnv(), new PgUserStore(sequelize));
+  await auth.init();
+  if (!auth.enabled) console.warn('[auth] no admin (AUTH_ADMIN_PASSWORD or a user in the app): the API is OPEN (anyone can control machines). Set it outside development.');
+  else console.log(`[auth] login required (${auth.summary()})`);
   const app = express();
   // behind nginx (Docker) set TRUST_PROXY=uniquelocal so the login lockout sees the real client address
   app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
@@ -193,6 +195,7 @@ async function main(): Promise<void> {
   app.use(express.json({ limit: '2mb' }));
   app.use('/api/auth', auth.router());
   app.use('/api', auth.guard());
+  app.use('/api/users', auth.usersRouter());
   app.get('/api/status', (_req, res) => {
     const statuses = fleet.allStatuses();
     res.json({
