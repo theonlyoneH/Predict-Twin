@@ -61,6 +61,8 @@ export interface HealthResult {
   /** Remaining-useful-life band (P10 / P90, real seconds) around ttfRealS. */
   rulLowS?: number | null;
   rulHighS?: number | null;
+  /** 'history' (long 10-minute history, real speed) | 'window' (scoring window, fast simulator) | null. */
+  rulSource?: 'history' | 'window' | null;
   modelVersion: string | null;
 }
 

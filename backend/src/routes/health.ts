@@ -1,7 +1,7 @@
 import type { Router } from 'express';
 import type { Machine } from '../models';
 import { readingBuckets } from '../readings';
-import { BUCKETS, healthBuckets, healthRange, latestHealth } from '../scoring/store';
+import { BUCKETS, healthBuckets, healthRange, historyRange, latestHealth } from '../scoring/store';
 import { HttpError, parseLimit, parseRange, wrap } from './util';
 
 /** Validate ?bucket=; undefined when absent, HttpError(400) when not one of BUCKETS. */
@@ -22,6 +22,19 @@ export function extendWithHealth(router: Router): void {
       const row = (await latestHealth([machine.id])).get(machine.id);
       if (!row) return res.status(404).json({ error: 'no health scores yet' });
       res.json(row);
+    }),
+  );
+
+  // 10-minute health history (migration 010): long-range chart and the data behind real-speed RUL.
+  // Default range: the last 30 days. Each point: { ts (bucket start), healthPct (mean), healthMin, n (scores) }.
+  router.get(
+    '/:id/health/history',
+    wrap(async (req, res) => {
+      const machine: Machine = res.locals.machine;
+      const { from, to } = parseRange(req.query, 30 * 24 * 3600_000);
+      const limit = parseLimit(req.query.limit);
+      const history = await historyRange(machine.id, from, to, limit);
+      res.json({ from: from.toISOString(), to: to.toISOString(), bucketS: 600, count: history.length, history });
     }),
   );
 

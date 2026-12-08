@@ -16,7 +16,7 @@ from sklearn.ensemble import IsolationForest
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .rul import REL_Q80, estimate_rul
+from .rul import REL_Q80, estimate_rul, estimate_rul_history
 
 FEATURES = ["temperature", "vibration", "current", "rpm"]
 
@@ -373,7 +373,14 @@ def save_bundle(path: str | Path, bundle: dict) -> None:
     joblib.dump(bundle, path)
 
 
-def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = None, sample_period_s: float = 1.0) -> dict:
+def score_v2(
+    bundle: dict,
+    df: pd.DataFrame,
+    *,
+    speed_factor: float | None = None,
+    sample_period_s: float = 1.0,
+    history: dict | None = None,
+) -> dict:
     """Score consecutive readings of one machine (time-ordered). Works for v1 and v2 bundles.
 
     Returns per-row arrays: anomaly_score, anomaly_score_smoothed, if_health, early_warning,
@@ -409,6 +416,7 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
             "rul_low_s": None,
             "rul_high_s": None,
             "rul_model": None,
+            "rul_source": None,
         }
 
     z, Pz, d = _md_parts(bundle, X)
@@ -424,10 +432,21 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
         ewma_span=float(bundle.get("ewma_span") or 60),
         floor_when_warning=float(bundle.get("risk_floor_early_warning", 25.0)),
     )
-    rul = estimate_rul(df["ts"], health, speed_factor, rel_q=float(bundle.get("rul_rel_q80") or REL_Q80)) if "ts" in df else None
+    rel_q = float(bundle.get("rul_rel_q80") or REL_Q80)
+    rul, rul_source = None, None
+    if "ts" in df and history is not None and len(history.get("ts", [])):
+        # real-speed path: fit the long downsampled history (+ this window). A machine without a speed factor runs
+        # in real time, so its wall seconds are real seconds.
+        rul = estimate_rul_history(history["ts"], history["health_pct"], df["ts"], health, speed_factor or 1.0,
+                                   bucket_s=float(history.get("bucket_s") or 600.0))
+        rul_source = "history" if rul is not None else None
+    if rul is None and "ts" in df:
+        rul = estimate_rul(df["ts"], health, speed_factor, rel_q=rel_q)
+        rul_source = "window" if rul is not None else None
     if rul is not None:
         ttf_wall = rul.p50_wall_s
-        ttf_real, rul_lo, rul_hi = rul.real() if speed_factor and speed_factor > 0 else (None, None, None)
+        real_ok = rul_source == "history" or bool(speed_factor and speed_factor > 0)
+        ttf_real, rul_lo, rul_hi = rul.real() if real_ok else (None, None, None)
     else:
         ttf_wall = ttf_real = rul_lo = rul_hi = None
     return {
@@ -445,6 +464,7 @@ def score_v2(bundle: dict, df: pd.DataFrame, *, speed_factor: float | None = Non
         "rul_low_s": rul_lo,
         "rul_high_s": rul_hi,
         "rul_model": rul.model if rul is not None else None,
+        "rul_source": rul_source,
     }
 
 

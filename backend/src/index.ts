@@ -12,6 +12,7 @@ import { getProfile, ValidationError } from './devices/store';
 import type { MachineConfig } from './devices/types';
 import { EventLog } from './events';
 import { Ingestor } from './ingest';
+import { QueryTypes } from 'sequelize';
 import { initDb, Machine, sequelize } from './models';
 import { baselineCount, healthyRows, readingsRange } from './readings';
 import { alertsRouter, extendWithAlerts } from './routes/alerts';
@@ -19,7 +20,8 @@ import { configRouter } from './routes/config';
 import { fleetRouter } from './routes/fleet';
 import { extendWithHealth } from './routes/health';
 import { errorHandler, machinesRouter } from './routes/machines';
-import { insertHealth, latestHealth } from './scoring/store';
+import { HealthHistory } from './scoring/history';
+import { historySince, insertHealth, latestHealth, upsertHistory } from './scoring/store';
 import { ScoringWorker } from './scoring/worker';
 import type { HealthResult, LiveReading, WsMessage } from './types';
 import { TwinService } from './twin/service';
@@ -28,6 +30,17 @@ import { createWsHub } from './ws';
 async function lastResetAt(id: number): Promise<Date | null> {
   const m = await Machine.findByPk(id);
   return m?.lastResetAt ?? null;
+}
+
+/** Start of the machine's current wear trend: its last reset, model training or speed change. */
+async function trendStart(id: number): Promise<Date | null> {
+  const [row] = await sequelize.query<{ ts: Date | null }>(
+    `SELECT max(ts) AS ts FROM machine_events WHERE machine_id = :id AND kind IN ('reset', 'model_trained', 'speed')`,
+    { replacements: { id }, type: QueryTypes.SELECT },
+  );
+  const reset = await lastResetAt(id);
+  const t = Math.max(reset?.getTime() ?? 0, row?.ts ? new Date(row.ts).getTime() : 0);
+  return t ? new Date(t) : null;
 }
 
 async function main(): Promise<void> {
@@ -49,6 +62,19 @@ async function main(): Promise<void> {
   };
   fleet.on('config', () => rulesCache.clear());
 
+  // 10-minute health history since each machine's trend start, for real-speed RUL (migration 010)
+  const history = new HealthHistory(config.historyBucketS, config.historyMaxBuckets);
+  /** Trend restarts not yet in machine_events (they are recorded asynchronously). */
+  const trendRestart = new Map<number, number>();
+  const seedHistory = async (id: number) => {
+    const start = Math.max((await trendStart(id))?.getTime() ?? 0, trendRestart.get(id) ?? 0);
+    history.seed(id, await historySince(id, new Date(start), config.historyMaxBuckets));
+  };
+  const restartTrend = (id: number) => {
+    trendRestart.set(id, Date.now());
+    history.reset(id);
+  };
+
   const worker = new ScoringWorker({
     scorerUrl: config.scorerUrl,
     intervalMs: config.scoreIntervalMs,
@@ -65,7 +91,12 @@ async function main(): Promise<void> {
         features: fleet.featuresFor(s.machineId),
         profile: s.profile,
       })),
-    store: insertHealth,
+    store: async (rows) => {
+      await insertHealth(rows);
+      await upsertHistory(history.add(rows)).catch((err) => console.error('[db] health_history', err));
+    },
+    historyFor: (id) => history.points(id),
+    historyBucketS: config.historyBucketS,
     onStored: (rows) => rows.forEach((h) => alerts.onHealth(h)),
     onHealth: (h: HealthResult) => hub.broadcast({ type: 'health', ...h }),
     onScorerState: (s) => {
@@ -138,6 +169,7 @@ async function main(): Promise<void> {
       const out = (await res.json().catch(() => ({}))) as Record<string, unknown>;
       if (!res.ok) throw new ValidationError(`training failed: ${JSON.stringify(out.detail ?? out)}`);
       worker.reset(m.id);
+      restartTrend(m.id);
       await seed(m.id);
       events.record(m.id, 'model_trained', { rows: rows.length, from: from.toISOString(), to: to.toISOString(), version: out.model_version });
       return out;
@@ -235,13 +267,21 @@ async function main(): Promise<void> {
     alerts.onReading(r);
     hub.broadcast({ type: 'reading', machineId: r.machineId, data: r });
   });
+  const lastSpeed = new Map<number, number>();
   fleet.on('status', (s) => {
     hub.broadcast({ type: 'status', machineId: s.machineId, data: s });
     events.onStatus(s);
+    // wall-clock seconds mean something else after a simulator speed change: the history trend starts again
+    const prevSpeed = lastSpeed.get(s.machineId);
+    if (s.speedFactor != null) {
+      if (prevSpeed != null && prevSpeed !== s.speedFactor) restartTrend(s.machineId);
+      lastSpeed.set(s.machineId, s.speedFactor);
+    }
   });
   fleet.on('reset', (machineId: number) => {
     console.log(`[fleet] machine ${machineId} reset: scoring history cleared`);
     worker.reset(machineId);
+    restartTrend(machineId);
     events.record(machineId, 'reset');
     Machine.update({ lastResetAt: new Date() }, { where: { id: machineId } }).catch((err) => console.error('[db] last_reset_at', err));
     alerts.onReset(machineId).catch((err) => console.error('[alerts] reset failed', err));
@@ -255,7 +295,10 @@ async function main(): Promise<void> {
   const generated = await twins.ensureAll();
   if (generated) console.log(`[twin] generated digital twins for ${generated} machine(s)`);
   await fleet.start();
-  for (const id of fleet.machineIds()) await seed(id);
+  for (const id of fleet.machineIds()) {
+    await seed(id);
+    await seedHistory(id);
+  }
   worker.start();
   console.log(`[fleet] ${fleet.allStatuses().map((s) => `${s.name} (${s.connectionKind ?? 'no connection'})`).join(', ')}`);
   console.log(`[scoring] scorer ${config.scorerUrl}, every ${config.scoreIntervalMs} ms, window ${config.scoreWindowS} s`);
