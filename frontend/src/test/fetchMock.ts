@@ -43,6 +43,7 @@ export function mockFetch(routes: Record<string, Handler | unknown>) {
 }
 
 function json(body: unknown, status: number): Response {
+  if (status === 204) return new Response(null, { status }); // "No Content" may not carry a body
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 

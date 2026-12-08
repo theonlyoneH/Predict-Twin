@@ -11,6 +11,15 @@ beforeEach(() => {
   });
 });
 
+// jsdom has no ResizeObserver; recharts' ResponsiveContainer needs one (charts then render at 0 x 0, which is fine here).
+if (!('ResizeObserver' in globalThis)) {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();

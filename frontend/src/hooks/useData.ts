@@ -1,7 +1,7 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { onOpenChange, subscribe } from '../live';
-import type { Alert, AlertStatus, Connection, FleetMachine, HealthResult, LimitsConfig, MachineConfig, ModelInfo, Profile, TimelineEvent } from '../types';
+import type { Alert, AlertStatus, Connection, FleetMachine, HealthHistoryPoint, HealthResult, LimitsConfig, MachineConfig, ModelInfo, Profile, TimelineEvent } from '../types';
 import { mergeByTs } from './useWebSocket';
 
 // ---- limits (one fetch per page load) ---------------------------------------------
@@ -222,6 +222,47 @@ export function useMachineHealth(machineId: number, range: Range) {
   }, [machineId, range]);
 
   return { points, latest };
+}
+
+/** How often the long-term history gets a new point (the backend stores one per 10 minutes). */
+export const HISTORY_BUCKET_MS = 10 * 60 * 1000;
+
+/**
+ * Long-term health history of one machine: the last 30 days, one point per 10 minutes, reloaded every 10 minutes.
+ * `error` is set when the backend has no history (e.g. an older backend without the endpoint).
+ */
+export function useHealthHistory(machineId: number) {
+  const [points, setPoints] = useState<HealthHistoryPoint[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    setPoints(null);
+    setError(null);
+    const load = () =>
+      api
+        .healthHistory(machineId)
+        .then((r) => {
+          if (!alive) return;
+          setPoints(r.history);
+          setError(null);
+        })
+        .catch((e: Error) => alive && setError(e.message));
+    load();
+    const t = window.setInterval(load, HISTORY_BUCKET_MS);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, [machineId]);
+  return { points, error };
+}
+
+/** Days covered by the history, from the first bucket to the end of the last one (0 when empty). */
+export function historySpanDays(points: HealthHistoryPoint[] | null | undefined): number {
+  if (!points?.length) return 0;
+  const first = Date.parse(points[0].ts);
+  const last = Date.parse(points[points.length - 1].ts) + HISTORY_BUCKET_MS;
+  return (last - first) / 86_400_000;
 }
 
 // ---- alerts ------------------------------------------------------------------------------

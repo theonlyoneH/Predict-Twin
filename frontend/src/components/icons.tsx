@@ -172,6 +172,12 @@ export const IconSensor = (p: P) => (
     <path d="M12 16v5M5 8a8 8 0 0 0 0 6M19 8a8 8 0 0 1 0 6" />
   </Svg>
 );
+export const IconUsers = (p: P) => (
+  <Svg {...p}>
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.3a6.5 6.5 0 0 1 3.5 5.7" />
+  </Svg>
+);
 export const IconPlus = (p: P) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" />

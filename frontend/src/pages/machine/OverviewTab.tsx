@@ -4,9 +4,10 @@ import { RadialGauge } from '../../components/Gauges';
 import { HealthChart } from '../../components/HealthChart';
 import { MachineTwin } from '../../components/MachineTwin';
 import { Segmented } from '../../components/ui';
-import { RANGES, useEvents, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
+import { historySpanDays, RANGES, useEvents, useHealthHistory, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
 import type { useWebSocket } from '../../hooks/useWebSocket';
 import type { MachineConfig } from '../../types';
+import { HealthHistoryCard } from '../../components/HealthHistoryCard';
 import { RulCard } from '../../components/RulCard';
 import { EventList } from './EventsTab';
 
@@ -21,6 +22,7 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
   const scorerDown = status?.scorer === 'down';
   const now = latest ? Date.parse(latest.ts) : Date.now();
   const untrained = status?.modelStatus === 'untrained';
+  const history = useHealthHistory(machineId);
 
   return (
     <div className="stack-lg">
@@ -44,7 +46,7 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
             Anomaly model at {health?.ifHealth == null ? '—' : `${Math.round(health.ifHealth)} %`} · warns below 80 %
           </div>
         </div>
-        <RulCard health={health} simulated={config ? config.simulated : null} />
+        <RulCard health={health} simulated={config ? config.simulated : null} historyDays={historySpanDays(history.points)} />
       </section>
 
       <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} status={status} untrained={untrained} />
@@ -66,6 +68,8 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
         untrained={untrained}
         filename={`${status?.name ?? machineId}-health-${range}.csv`}
       />
+
+      <HealthHistoryCard points={history.points} error={history.error} machineName={status?.name ?? config?.name} />
 
       <section className="card">
         <div className="section-bar">

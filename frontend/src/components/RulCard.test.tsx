@@ -46,7 +46,7 @@ describe('RulCard', () => {
   it('shows the estimate alone when the range is missing', () => {
     render(<RulCard health={health({ ttfRealS: 3 * 3600, rulLowS: 3600, rulHighS: null })} simulated />);
     expect(value()).toHaveTextContent('≈ 3 h');
-    expect(help()).toHaveTextContent('At real speed · estimate');
+    expect(help()).toHaveTextContent('Estimate · at real speed');
   });
 
   it('shows 0 s instead of a dash when the machine is at the end of its life', () => {

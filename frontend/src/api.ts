@@ -1,5 +1,5 @@
 import { UNAUTHORIZED_EVENT } from './auth';
-import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthResult, LimitsConfig, LiveReading, MachineConfig, ModelInfo, Profile, TimelineEvent, TwinInfo, TwinPartSpec } from './types';
+import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthHistoryPoint, HealthResult, LimitsConfig, LiveReading, MachineConfig, ManagedUser, ModelInfo, Profile, TimelineEvent, TwinInfo, TwinPartSpec, UserRole } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -34,6 +34,11 @@ export const api = {
     request<{ health: HealthBucket[] }>(`/machines/${machineId}/health${qs({ from: from.toISOString(), bucket })}`).then(
       (r) => r.health,
     ),
+  /** Long-term history: one point per 10 minutes (default: the last 30 days). */
+  healthHistory: (machineId: number, from?: Date) =>
+    request<{ from: string; to: string; bucketS: number; count: number; history: HealthHistoryPoint[] }>(
+      `/machines/${machineId}/health/history${qs({ from: from?.toISOString() })}`,
+    ),
   healthLatest: (machineId: number) => request<HealthResult>(`/machines/${machineId}/health/latest`),
   machineAlerts: (machineId: number, from: Date) =>
     request<Alert[]>(`/machines/${machineId}/alerts${qs({ from: from.toISOString() })}`),
@@ -49,6 +54,15 @@ export const api = {
   reset: (machineId: number) => request(`/machines/${machineId}/reset`, { method: 'POST' }),
   knob: (machineId: number, key: string, value: unknown) =>
     request(`/machines/${machineId}/knob`, { method: 'POST', body: JSON.stringify({ key, value }) }),
+
+  // login accounts (admin only), and the signed-in user's own password
+  users: () => request<{ enabled: boolean; users: ManagedUser[] }>('/users'),
+  createUser: (body: { name: string; password: string; role: UserRole }) => request<ManagedUser>('/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateUser: (id: number, body: { role?: UserRole; password?: string }) =>
+    request<ManagedUser>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteUser: (id: number) => request<Record<string, never>>(`/users/${id}`, { method: 'DELETE' }),
+  changePassword: (current: string, password: string) =>
+    request<{ ok: boolean }>('/auth/password', { method: 'POST', body: JSON.stringify({ current, password }) }),
 
   // configurable machines
   machines: () => request<MachineConfig[]>('/machines'),

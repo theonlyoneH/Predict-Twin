@@ -3,11 +3,14 @@
  * asks /api/auth/me who it is. Any 401 from the API (session expired) brings the login form back.
  */
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 export type Role = 'viewer' | 'operator' | 'admin';
 export interface AuthUser {
   name: string;
   role: Role;
+  /** 'env' = defined in .env (password changed there, not in the app); 'db' = created in the app. */
+  source?: 'env' | 'db' | null;
 }
 interface AuthState {
   enabled: boolean;
@@ -149,6 +152,11 @@ export function UserChip() {
       <span className="user-name" title={`Signed in as ${user.name} (${user.role})`}>
         {user.name} <span className="muted">· {user.role}</span>
       </span>
+      {user.source === 'db' && (
+        <Link className="link-btn" to="/account">
+          Password
+        </Link>
+      )}
       <button className="link-btn" onClick={() => void logout()}>
         Sign out
       </button>

@@ -2070,6 +2070,26 @@ input.invalid {
   background: color-mix(in srgb, var(--good) 10%, var(--surface));
   border-color: color-mix(in srgb, var(--good) 40%, transparent);
 }
+.banner-warning {
+  background: color-mix(in srgb, var(--warning) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+/* small form under a table row (e.g. "Set password" on the Users page) */
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s2) var(--s3);
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--border);
+}
+.inline-form .field {
+  min-width: 240px;
+}
+.inline-form .form-actions {
+  margin-top: 0;
+}
 .row-actions.start {
   justify-content: flex-start;
   align-items: center;
