@@ -2,6 +2,7 @@
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '../models';
 import type { HealthResult } from '../types';
+import type { HistoryBucket, HistoryDelta } from './history';
 
 export const BUCKETS: Record<string, string> = {
   '1s': '1 second',
@@ -27,11 +28,12 @@ interface HealthRow {
   ttf_real_s: number | null;
   rul_low_s: number | null;
   rul_high_s: number | null;
+  rul_source: 'history' | 'window' | null;
   model_version: string | null;
 }
 
 const COLS = `machine_id, ts, anomaly_score, if_health, early_warning, md_score, health_pct, failure_risk,
-              contributions, deviation_sigma, ttf_real_s, rul_low_s, rul_high_s, model_version`;
+              contributions, deviation_sigma, ttf_real_s, rul_low_s, rul_high_s, rul_source, model_version`;
 
 export function rowToHealth(r: HealthRow): HealthResult {
   return {
@@ -48,6 +50,7 @@ export function rowToHealth(r: HealthRow): HealthResult {
     ttfRealS: r.ttf_real_s,
     rulLowS: r.rul_low_s,
     rulHighS: r.rul_high_s,
+    rulSource: r.rul_source ?? null,
     modelVersion: r.model_version,
   };
 }
@@ -70,6 +73,7 @@ export async function insertHealth(rows: HealthResult[]): Promise<void> {
       r.ttfRealS,
       r.rulLowS ?? null,
       r.rulHighS ?? null,
+      r.rulSource ?? null,
       r.modelVersion,
     ];
     const start = bind.length;
@@ -140,5 +144,69 @@ export async function healthBuckets(machineId: number, from: Date, to: Date, buc
     failureRisk: r.failure_risk == null ? null : Number(r.failure_risk),
     earlyWarning: r.early_warning,
     ifHealth: r.if_health == null ? null : Number(r.if_health),
+  }));
+}
+
+// ---- downsampled health history (migration 010) -------------------------------------------------
+
+/** Add bucket deltas (from HealthHistory.add) to health_history. */
+export async function upsertHistory(deltas: HistoryDelta[]): Promise<void> {
+  if (!deltas.length) return;
+  const bind: unknown[] = [];
+  const tuples = deltas.map((d) => {
+    const start = bind.length;
+    bind.push(d.machineId, new Date(d.ts).toISOString(), d.sum, d.min, d.n);
+    return `($${start + 1}, $${start + 2}, $${start + 3}, $${start + 4}, $${start + 5})`;
+  });
+  await sequelize.query(
+    `INSERT INTO health_history (machine_id, ts, health_sum, health_min, n) VALUES ${tuples.join(', ')}
+     ON CONFLICT (machine_id, ts) DO UPDATE SET
+       health_sum = health_history.health_sum + EXCLUDED.health_sum,
+       health_min = LEAST(health_history.health_min, EXCLUDED.health_min),
+       n = health_history.n + EXCLUDED.n`,
+    { bind },
+  );
+}
+
+interface HistoryRow {
+  ts: Date;
+  health_sum: number;
+  health_min: number;
+  n: number;
+}
+
+/** Newest `limit` buckets with ts >= since (bucket start), oldest first. */
+export async function historySince(machineId: number, since: Date, limit: number): Promise<HistoryBucket[]> {
+  const rows = await sequelize.query<HistoryRow>(
+    `SELECT * FROM (
+       SELECT ts, health_sum, health_min, n FROM health_history
+       WHERE machine_id = :id AND ts >= :since ORDER BY ts DESC LIMIT :limit
+     ) x ORDER BY ts ASC`,
+    { replacements: { id: machineId, since, limit }, type: QueryTypes.SELECT },
+  );
+  return rows.map((r) => ({ ts: new Date(r.ts).getTime(), sum: Number(r.health_sum), min: Number(r.health_min), n: Number(r.n) }));
+}
+
+export interface HistoryOut {
+  ts: string;
+  healthPct: number;
+  healthMin: number;
+  n: number;
+}
+
+/** Buckets in [from, to] for the API (newest `limit`, oldest first). */
+export async function historyRange(machineId: number, from: Date, to: Date, limit: number): Promise<HistoryOut[]> {
+  const rows = await sequelize.query<HistoryRow>(
+    `SELECT * FROM (
+       SELECT ts, health_sum, health_min, n FROM health_history
+       WHERE machine_id = :id AND ts BETWEEN :from AND :to ORDER BY ts DESC LIMIT :limit
+     ) x ORDER BY ts ASC`,
+    { replacements: { id: machineId, from, to, limit }, type: QueryTypes.SELECT },
+  );
+  return rows.map((r) => ({
+    ts: new Date(r.ts).toISOString(),
+    healthPct: Number(r.health_sum) / Number(r.n),
+    healthMin: Number(r.health_min),
+    n: Number(r.n),
   }));
 }

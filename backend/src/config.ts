@@ -23,6 +23,9 @@ export const config = {
   scoreMinRows: num(process.env.SCORE_MIN_ROWS, 30),
   scoreWindowS: num(process.env.SCORE_WINDOW_S, 300),
   scoreTimeoutMs: num(process.env.SCORE_TIMEOUT_MS, 4000),
+  // Real-speed RUL: 10-minute health history sent with each /score call (max 4320 buckets = 30 days)
+  historyBucketS: 600,
+  historyMaxBuckets: num(process.env.HISTORY_MAX_BUCKETS, 4320),
 
   // Alerts: webhook / email / SMS settings are read in alerts/notify.ts
 

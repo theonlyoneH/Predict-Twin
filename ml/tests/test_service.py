@@ -60,7 +60,7 @@ def test_score_contract_v2(client):
     assert abs(sum(last["contributions"].values()) - 1) < 1e-6
     assert set(last["deviation_sigma"]) == {"temperature", "vibration", "current", "rpm"}
     assert body["results"][0]["warmup"] is True and last["warmup"] is False
-    assert set(body["latest"]) == {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model"}
+    assert set(body["latest"]) == {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model", "rul_source"}
 
 
 def test_ttf_present_while_degrading(client):
@@ -69,6 +69,34 @@ def test_ttf_present_while_degrading(client):
     assert lt["ttf_real_s"] is not None and lt["ttf_real_s"] > 0
     assert lt["rul_low_s"] <= lt["ttf_real_s"] <= lt["rul_high_s"]
     assert lt["rul_model"] in ("linear", "quadratic")
+    assert lt["rul_source"] == "window"
+
+
+def test_history_gives_real_speed_rul(client):
+    # A machine at real speed (no speed factor). The 2-minute window alone gives no real-time RUL; the 10-minute
+    # history since the reset (1 day healthy, then a steady decline into the window's health) does.
+    body = _payload(120)
+    body.pop("speed_factor")
+    hist_ts = pd.date_range("2026-01-01", periods=48 * 6, freq="10min", tz="UTC")
+    start = hist_ts[-1] + pd.Timedelta(minutes=10)
+    for i, r in enumerate(body["readings"]):
+        r["ts"] = (start + pd.Timedelta(seconds=i)).isoformat()
+    first = client.post("/score", json=body).json()
+    assert first["latest"]["ttf_real_s"] is None
+    now_h = sum(r["health_pct"] for r in first["results"] if not r["warmup"]) / sum(not r["warmup"] for r in first["results"])
+    hours = (hist_ts - hist_ts[0]).total_seconds() / 3600
+    slope = (100 - now_h) / 24  # % per hour over the second day
+    hist = [{"ts": t.isoformat(), "health_pct": float(min(100, 100 - slope * max(0, h - 24)))} for t, h in zip(hist_ts, hours)]
+    lt = client.post("/score", json={**body, "health_history": hist, "history_bucket_s": 600}).json()["latest"]
+    assert lt["rul_source"] == "history", lt
+    true_s = now_h / slope * 3600
+    assert abs(lt["ttf_real_s"] - true_s) / true_s < 0.25, (lt, true_s)
+    assert lt["rul_low_s"] <= lt["ttf_real_s"] <= lt["rul_high_s"]
+
+
+def test_history_validation_422(client):
+    body = _payload(60, health_history=[{"ts": "2026-01-01T00:00:00Z", "health_pct": 140}])
+    assert client.post("/score", json=body).status_code == 422
 
 
 def test_per_machine_model_preferred(model_dir):

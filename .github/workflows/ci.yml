@@ -89,12 +89,14 @@ jobs:
       - run: $COMPOSE up -d --build --wait --wait-timeout 300 db scorer simulator devices pi backend frontend
       - name: Demo machines
         run: $COMPOSE run --rm setup
-      - name: UI and login through nginx
+      - name: UI and login through nginx (HTTPS; HTTP redirects)
         run: |
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)" = 200
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/api/fleet)" = 401
-          curl -sf -X POST -H 'Content-Type: application/json' \
-            -d "{\"username\":\"admin\",\"password\":\"$AUTH_ADMIN_PASSWORD\"}" http://localhost:8080/api/auth/login > /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)" = 308
+          test "$(curl -s -o /dev/null -w '%{redirect_url}' http://localhost:8080/alerts)" = https://localhost:8443/alerts
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8443/)" = 200
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost:8443/api/fleet)" = 401
+          curl -skf -D - -o /dev/null -X POST -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$AUTH_ADMIN_PASSWORD\"}" https://localhost:8443/api/auth/login | grep -i '^set-cookie:.*; Secure'
       - run: npm ci --no-audit --no-fund
         working-directory: backend
       - name: Smoke test (M1 degrades to failure and is reset)

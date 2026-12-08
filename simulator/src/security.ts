@@ -3,8 +3,9 @@
  *
  *   OPCUA_ALLOW_INSECURE   true (default) also offers SecurityMode None; false = only Sign / SignAndEncrypt
  *   OPCUA_USER / OPCUA_PASSWORD   require this user name login (anonymous sessions are refused)
- *   OPCUA_AUTO_ACCEPT_CERTS       true (default) trusts new client certificates on first contact; false = an
- *                                 administrator must move them from <pki>/rejected to <pki>/trusted
+ *   OPCUA_AUTO_ACCEPT_CERTS       true (default; false in the Docker stack) trusts new client certificates on first
+ *                                 contact; false = an administrator trusts each one once with scripts/opcua-trust.mjs
+ *                                 (moves it from <pki>/<app>/rejected to <pki>/<app>/trusted/certs)
  *   OPCUA_PKI_DIR          where the server keeps its own certificate and the trusted / rejected client certificates
  */
 import { join } from 'node:path';

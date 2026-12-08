@@ -6,7 +6,7 @@ POST /score (contract v2, any sensor set)
     request  {"machine": "M1", "profile": "pump", "features": [...], "speed_factor": 51840,
               "readings": [{"ts": ..., "<feature>": <number>, ...}, ...]}
     response {"status": "ready", "model_version": "v2", "results": [{ts, anomaly_score, if_health, early_warning,
-              md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model"}}
+              md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model", "rul_source"}}
     or       {"status": "untrained", "model_version": null, "results": [], ...} when the machine has no model yet.
 
 POST /train {"machine": "PI1", "features": [...], "residual": {...} | null, "readings": [...healthy rows...]}
@@ -111,6 +111,11 @@ def _check_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+class HistoryPoint(BaseModel):
+    ts: datetime
+    health_pct: float = Field(ge=0, le=100)
+
+
 class ScoreRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     machine: str | None = None
@@ -120,6 +125,9 @@ class ScoreRequest(BaseModel):
     speed_factor: float | None = Field(None, gt=0)
     sample_period_s: float = Field(1.0, gt=0)
     readings: list[dict[str, Any]] = Field(min_length=1, max_length=20_000)
+    # long downsampled health history since the last reset (real-speed RUL): [{"ts", "health_pct"}], oldest first
+    health_history: list[HistoryPoint] | None = Field(None, max_length=20_000)
+    history_bucket_s: float = Field(600.0, gt=0)
 
     @model_validator(mode="after")
     def _check(self):
@@ -161,6 +169,8 @@ class Latest(BaseModel):
     rul_low_s: float | None = None
     rul_high_s: float | None = None
     rul_model: str | None = None
+    # "history" (long downsampled history, real-speed) | "window" (scoring window, fast simulator) | None
+    rul_source: str | None = None
 
 
 class ScoreResponse(BaseModel):
@@ -204,7 +214,11 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
         missing = [f for f in bundle["features"] if f not in df]
         if missing:
             raise HTTPException(422, f"readings are missing model features {missing}")
-        out = score_v2(bundle, df, speed_factor=req.speed_factor, sample_period_s=req.sample_period_s)
+        history = None
+        if req.health_history:
+            history = {"ts": [p.ts for p in req.health_history], "health_pct": [p.health_pct for p in req.health_history],
+                       "bucket_s": req.history_bucket_s}
+        out = score_v2(bundle, df, speed_factor=req.speed_factor, sample_period_s=req.sample_period_s, history=history)
         win = int(bundle.get("smoothing_s") or 30)
         feats = bundle.get("model_features") or bundle["features"]
         contrib, dev, md = out["contributions"], out["deviation_sigma"], out["md_score"]
@@ -234,6 +248,7 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
                 rul_low_s=_f(out.get("rul_low_s")),
                 rul_high_s=_f(out.get("rul_high_s")),
                 rul_model=out.get("rul_model"),
+                rul_source=out.get("rul_source"),
             ),
         )
 

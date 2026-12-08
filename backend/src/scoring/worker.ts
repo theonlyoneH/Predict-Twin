@@ -44,7 +44,7 @@ export interface ScorerResponse {
   status?: 'ready' | 'untrained';
   model_version: string | null;
   results: ScorerResult[];
-  latest?: { ttf_wall_s: number | null; ttf_real_s: number | null; rul_low_s?: number | null; rul_high_s?: number | null; rul_model?: string | null };
+  latest?: { ttf_wall_s: number | null; ttf_real_s: number | null; rul_low_s?: number | null; rul_high_s?: number | null; rul_model?: string | null; rul_source?: 'history' | 'window' | null };
 }
 
 export interface WorkerOptions {
@@ -64,6 +64,9 @@ export interface WorkerOptions {
   onModel?: (machineId: number, status: 'ready' | 'untrained', version: string | null) => void;
   /** Model features per machine (rows missing any of them are not buffered). */
   featuresFor?: (machineId: number) => string[];
+  /** Downsampled health history since the last reset (10-minute bucket means), sent for real-speed RUL. */
+  historyFor?: (machineId: number) => { ts: string; health_pct: number }[];
+  historyBucketS?: number;
   fetchImpl?: typeof fetch;
   now?: () => number;
   log?: (msg: string) => void;
@@ -78,6 +81,7 @@ export function toHealthResult(
   modelVersion: string | null,
   ttfRealS: number | null,
   band: { low: number | null; high: number | null } = { low: null, high: null },
+  source: 'history' | 'window' | null = null,
 ): HealthResult {
   return {
     machineId,
@@ -93,6 +97,7 @@ export function toHealthResult(
     ttfRealS,
     rulLowS: ttfRealS == null ? null : band.low,
     rulHighS: ttfRealS == null ? null : band.high,
+    rulSource: ttfRealS == null ? null : source,
     modelVersion,
   };
 }
@@ -241,6 +246,8 @@ export class ScoringWorker {
         return { ts: r.ts, ...Object.fromEntries(m.features.map((f) => [f, vals[f]])) };
       }),
     };
+    const history = this.opts.historyFor?.(m.id);
+    if (history?.length) Object.assign(body, { health_history: history, history_bucket_s: this.opts.historyBucketS ?? 600 });
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), this.opts.timeoutMs);
     let res: Response;
@@ -273,7 +280,7 @@ export class ScoringWorker {
     if (!fresh.length) return;
     const ttf = out.latest?.ttf_real_s ?? null;
     const band = { low: out.latest?.rul_low_s ?? null, high: out.latest?.rul_high_s ?? null };
-    const rowsOut = fresh.map((r, i) => (i === fresh.length - 1 ? toHealthResult(m.id, r, out.model_version, ttf, band) : toHealthResult(m.id, r, out.model_version, null)));
+    const rowsOut = fresh.map((r, i) => (i === fresh.length - 1 ? toHealthResult(m.id, r, out.model_version, ttf, band, out.latest?.rul_source ?? null) : toHealthResult(m.id, r, out.model_version, null)));
     await this.opts.store(rowsOut);
     const newest = rowsOut[rowsOut.length - 1];
     this.lastScoredTs.set(m.id, new Date(newest.ts).getTime());
