@@ -27,13 +27,7 @@ export const MODE_BADGE: Record<string, { cls: string; icon: string; label: stri
   failed: { cls: 'critical', icon: '✕', label: 'Failed' },
 };
 
-/** "≈ 41 days" style duration. */
-export function formatDuration(s: number): string {
-  if (s < 90) return `${Math.round(s)} s`;
-  if (s < 5400) return `${Math.round(s / 60)} min`;
-  if (s < 2 * 86400) return `${Math.round(s / 3600)} h`;
-  return `${Math.round(s / 86400)} days`;
-}
+export { formatDuration } from '../util';
 
 const TABS = [
   { key: 'overview', label: 'Overview' },

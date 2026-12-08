@@ -7,7 +7,7 @@ import { Segmented } from '../../components/ui';
 import { RANGES, useEvents, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
 import type { useWebSocket } from '../../hooks/useWebSocket';
 import type { MachineConfig } from '../../types';
-import { formatDuration } from '../MachinePage';
+import { RulCard } from '../../components/RulCard';
 import { EventList } from './EventsTab';
 
 export function OverviewTab({ machineId, live, config }: { machineId: number; live: ReturnType<typeof useWebSocket>; config: MachineConfig | null }) {
@@ -20,7 +20,6 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
   const latest = readings.at(-1);
   const scorerDown = status?.scorer === 'down';
   const now = latest ? Date.parse(latest.ts) : Date.now();
-  const ttf = health?.ttfRealS;
   const untrained = status?.modelStatus === 'untrained';
 
   return (
@@ -45,17 +44,7 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
             Anomaly model at {health?.ifHealth == null ? '—' : `${Math.round(health.ifHealth)} %`} · warns below 80 %
           </div>
         </div>
-        <div className="card kpi-card">
-          <div className="kpi-label">Remaining useful life</div>
-          <div className="kpi-value kpi-ttf">{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
-          <div className="kpi-help">
-            {ttf != null
-              ? health?.rulLowS != null && health?.rulHighS != null
-                ? `80 % range ${formatDuration(health.rulLowS)} – ${formatDuration(health.rulHighS)} · at real speed`
-                : 'At real speed · estimate'
-              : config && !config.simulated ? 'Shown while health is falling (needs a trend)' : 'Shown while health is falling'}
-          </div>
-        </div>
+        <RulCard health={health} simulated={config ? config.simulated : null} />
       </section>
 
       <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} status={status} untrained={untrained} />

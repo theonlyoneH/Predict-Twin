@@ -20,6 +20,11 @@ interface AuthState {
 const RANK: Record<Role, number> = { viewer: 0, operator: 1, admin: 2 };
 export const UNAUTHORIZED_EVENT = 'pt-unauthorized';
 
+/** Role written to <body data-role>; CSS hides .operator-only / .admin-only controls for lower roles. No login = admin. */
+export function bodyRole(enabled: boolean, user: AuthUser | null): Role {
+  return enabled ? (user?.role ?? 'viewer') : 'admin';
+}
+
 const Ctx = createContext<AuthState>({ enabled: false, user: null, logout: async () => undefined, can: () => true });
 export const useAuth = () => useContext(Ctx);
 
