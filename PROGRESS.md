@@ -16,6 +16,7 @@ Built by two agents in parallel (task split and hand-off notes: [AGENT_TASKS.md]
 | B3 Frontend tests | Vitest + Testing Library, 72 tests, in `npm test` and CI | ✅ |
 | B4 UI for A1 / A2 | long-term health card, "from N days of history", Users page, Account page | ✅ unit tests + checked against the real backend |
 | B5 Docs | CHANGELOG, DEMO.md, REPORT.md, this file | ✅ |
+| README redesign | animated SVGs in `docs/`, badges, 9 Mermaid diagrams, v1.1 security / limitations | ✅ all diagrams parsed with Mermaid 11 |
 
 ### Next tasks
 

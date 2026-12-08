@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="380" viewBox="0 0 1200 380" role="img" aria-label="Data flow: machines to backend to scorer, database and live dashboard">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#140f2e"/>
+    </linearGradient>
+    <filter id="glow" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="2.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      .t { font-family: 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: Consolas, 'SF Mono', Menlo, monospace; }
+      .wire { fill: none; stroke: #334155; stroke-width: 2; }
+      .flow { fill: none; stroke-width: 2; stroke-dasharray: 6 8; animation: dash 1.2s linear infinite; }
+      @keyframes dash { to { stroke-dashoffset: -28; } }
+      .breathe { animation: breathe 2.4s ease-in-out infinite; }
+      @keyframes breathe { 0%, 100% { stroke-opacity: 0.45; } 50% { stroke-opacity: 1; } }
+    </style>
+  </defs>
+
+  <rect width="1200" height="380" rx="18" fill="url(#bg)"/>
+  <text x="30" y="34" class="mono" font-size="13" fill="#64748b">// one reading per machine per second · one score per machine every 5 s</text>
+
+  <!-- wires -->
+  <path id="s1" class="wire" d="M250 85 C 310 85, 300 180, 360 180"/>
+  <path id="s2" class="wire" d="M250 155 C 310 155, 300 185, 360 185"/>
+  <path id="s3" class="wire" d="M250 225 C 310 225, 300 190, 360 190"/>
+  <path id="s4" class="wire" d="M250 295 C 310 295, 300 195, 360 195"/>
+  <path id="toScorer" class="flow" stroke="#a78bfa" d="M600 150 C 660 150, 660 85, 720 85"/>
+  <path id="fromScorer" class="flow" stroke="#22d3ee" d="M720 110 C 670 110, 660 170, 600 170"/>
+  <path id="toDb" class="flow" stroke="#38bdf8" d="M600 215 C 660 215, 660 285, 720 285"/>
+  <path id="toUi" class="flow" stroke="#4ade80" d="M600 190 L 1000 190"/>
+
+  <!-- sources -->
+  <g class="t">
+    <g>
+      <rect x="30" y="60" width="220" height="50" rx="10" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.7"/>
+      <text x="46" y="82" font-size="15" font-weight="700" fill="#fde68a">⚙ Motor simulator</text>
+      <text x="46" y="100" class="mono" font-size="12" fill="#94a3b8">OPC UA :4840</text>
+    </g>
+    <g>
+      <rect x="30" y="130" width="220" height="50" rx="10" fill="#0f172a" stroke="#f472b6" stroke-opacity="0.7"/>
+      <text x="46" y="152" font-size="15" font-weight="700" fill="#fbcfe8">▣ Raspberry Pi 4B</text>
+      <text x="46" y="170" class="mono" font-size="12" fill="#94a3b8">pi-agent · OPC UA :4842</text>
+    </g>
+    <g>
+      <rect x="30" y="200" width="220" height="50" rx="10" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.7"/>
+      <text x="46" y="222" font-size="15" font-weight="700" fill="#bfdbfe">◈ Sensor PCB + laser</text>
+      <text x="46" y="240" class="mono" font-size="12" fill="#94a3b8">device emulator :4843</text>
+    </g>
+    <g>
+      <rect x="30" y="270" width="220" height="50" rx="10" fill="#0f172a" stroke="#94a3b8" stroke-opacity="0.7"/>
+      <text x="46" y="292" font-size="15" font-weight="700" fill="#e2e8f0">⇄ Any device</text>
+      <text x="46" y="310" class="mono" font-size="12" fill="#94a3b8">Modbus TCP · ifm IoT Core</text>
+    </g>
+  </g>
+
+  <!-- backend -->
+  <g class="t">
+    <rect x="360" y="110" width="240" height="160" rx="14" fill="#111827" stroke="#818cf8" stroke-width="2" class="breathe"/>
+    <text x="380" y="138" font-size="17" font-weight="800" fill="#e0e7ff">Backend</text>
+    <text x="580" y="138" text-anchor="end" class="mono" font-size="12" fill="#818cf8">Node · :4000</text>
+    <g class="mono" font-size="12" fill="#cbd5e1">
+      <text x="380" y="164">▸ FleetManager / drivers</text>
+      <text x="380" y="184">▸ merger → 1 row/s</text>
+      <text x="380" y="204">▸ scoring worker (pool 4)</text>
+      <text x="380" y="224">▸ alert engine + notify</text>
+      <text x="380" y="244">▸ REST · WebSocket · auth</text>
+    </g>
+  </g>
+
+  <!-- scorer -->
+  <g class="t">
+    <rect x="720" y="50" width="240" height="90" rx="14" fill="#111827" stroke="#a78bfa" stroke-width="2"/>
+    <text x="740" y="76" font-size="17" font-weight="800" fill="#ede9fe">🧠 Scorer</text>
+    <text x="940" y="76" text-anchor="end" class="mono" font-size="12" fill="#a78bfa">FastAPI · :8000</text>
+    <text x="740" y="100" class="mono" font-size="12" fill="#cbd5e1">Isolation Forest + Mahalanobis</text>
+    <text x="740" y="120" class="mono" font-size="12" fill="#cbd5e1">health · risk · RUL · why</text>
+  </g>
+
+  <!-- database -->
+  <g class="t">
+    <rect x="720" y="245" width="240" height="80" rx="14" fill="#111827" stroke="#38bdf8" stroke-width="2"/>
+    <text x="740" y="272" font-size="17" font-weight="800" fill="#e0f2fe">🗄 PostgreSQL</text>
+    <text x="740" y="295" class="mono" font-size="12" fill="#cbd5e1">readings · health_scores</text>
+    <text x="740" y="313" class="mono" font-size="12" fill="#cbd5e1">alerts · users · events</text>
+  </g>
+
+  <!-- dashboard -->
+  <g class="t">
+    <rect x="1000" y="130" width="175" height="120" rx="14" fill="#111827" stroke="#4ade80" stroke-width="2" class="breathe"/>
+    <text x="1018" y="157" font-size="17" font-weight="800" fill="#dcfce7">Dashboard</text>
+    <text x="1018" y="176" class="mono" font-size="12" fill="#86efac">React · three.js</text>
+    <g class="mono" font-size="12" fill="#cbd5e1">
+      <text x="1018" y="200">▸ fleet + alerts</text>
+      <text x="1018" y="218">▸ 3D twins</text>
+      <text x="1018" y="236">▸ health · RUL</text>
+    </g>
+    <!-- spinning cube icon -->
+    <g transform="translate(1150 150)">
+      <g>
+        <polygon points="0,-10 9,-5 0,0 -9,-5" fill="#4ade80" fill-opacity="0.8"/>
+        <polygon points="-9,-5 0,0 0,10 -9,5" fill="#22c55e" fill-opacity="0.6"/>
+        <polygon points="9,-5 0,0 0,10 9,5" fill="#16a34a" fill-opacity="0.6"/>
+        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="8s" repeatCount="indefinite"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- labels on wires -->
+  <g class="mono" font-size="11">
+    <text x="640" y="72" fill="#c4b5fd">POST /score</text>
+    <text x="680" y="152" fill="#67e8f9">health</text>
+    <text x="598" y="302" fill="#7dd3fc">bulk insert</text>
+    <text x="790" y="182" fill="#86efac">WS · reading · health · alert</text>
+  </g>
+
+  <!-- moving packets -->
+  <g filter="url(#glow)">
+    <circle r="5" fill="#fbbf24"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#s1"/></animateMotion></circle>
+    <circle r="5" fill="#f472b6"><animateMotion dur="1.6s" begin="0.4s" repeatCount="indefinite"><mpath href="#s2"/></animateMotion></circle>
+    <circle r="5" fill="#60a5fa"><animateMotion dur="1.6s" begin="0.8s" repeatCount="indefinite"><mpath href="#s3"/></animateMotion></circle>
+    <circle r="5" fill="#e2e8f0"><animateMotion dur="1.6s" begin="1.2s" repeatCount="indefinite"><mpath href="#s4"/></animateMotion></circle>
+    <circle r="6" fill="#a78bfa"><animateMotion dur="2.5s" repeatCount="indefinite"><mpath href="#toScorer"/></animateMotion></circle>
+    <circle r="6" fill="#22d3ee"><animateMotion dur="2.5s" begin="1.25s" repeatCount="indefinite"><mpath href="#fromScorer"/></animateMotion></circle>
+    <circle r="5" fill="#38bdf8"><animateMotion dur="1.5s" begin="0.3s" repeatCount="indefinite"><mpath href="#toDb"/></animateMotion></circle>
+    <circle r="5" fill="#4ade80"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#toUi"/></animateMotion></circle>
+    <circle r="5" fill="#4ade80"><animateMotion dur="2s" begin="1s" repeatCount="indefinite"><mpath href="#toUi"/></animateMotion></circle>
+  </g>
+</svg>

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Predict-Twin: the AI warns months before the machine fails">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="0.55" stop-color="#101a33"/>
+      <stop offset="1" stop-color="#1a1035"/>
+    </linearGradient>
+    <linearGradient id="trace" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset="0.55" stop-color="#a3e635"/>
+      <stop offset="0.8" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67e8f9"/>
+      <stop offset="1" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity="0.05"/>
+    </pattern>
+    <filter id="glow" x="-20%" y="-50%" width="140%" height="200%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      .t { font-family: 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: Consolas, 'SF Mono', Menlo, monospace; }
+      .line { stroke-dasharray: 1400; stroke-dashoffset: 1400; animation: draw 6s ease-in-out infinite; }
+      @keyframes draw { 0% { stroke-dashoffset: 1400; opacity: 1; } 60%, 88% { stroke-dashoffset: 0; opacity: 1; } 100% { stroke-dashoffset: 0; opacity: 0; } }
+      .warn { opacity: 0; animation: warn 6s ease-in-out infinite; }
+      @keyframes warn { 0%, 22% { opacity: 0; } 26%, 90% { opacity: 1; } 100% { opacity: 0; } }
+      .limit { opacity: 0; animation: limit 6s ease-in-out infinite; }
+      @keyframes limit { 0%, 52% { opacity: 0; } 56%, 90% { opacity: 1; } 100% { opacity: 0; } }
+      .pulse { animation: pulse 1.6s ease-in-out infinite; transform-origin: 1128px 44px; transform-box: view-box; }
+      @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
+      .scan { animation: scan 6s linear infinite; }
+      @keyframes scan { 0% { transform: translateX(0); } 100% { transform: translateX(560px); } }
+    </style>
+  </defs>
+
+  <rect width="1200" height="300" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="300" rx="18" fill="url(#grid)"/>
+
+  <!-- title block -->
+  <text x="60" y="118" class="t" font-size="64" font-weight="800" fill="url(#title)">Predict-Twin</text>
+  <text x="62" y="160" class="t" font-size="20" fill="#cbd5e1">Predictive-maintenance digital twin for a fleet of machines</text>
+  <text x="62" y="200" class="mono" font-size="15" fill="#94a3b8">OPC UA · Modbus · IO-Link  →  IF + Mahalanobis  →  3D twins</text>
+  <g class="t" font-size="15" font-weight="600">
+    <rect x="62" y="226" width="176" height="34" rx="17" fill="#22d3ee" fill-opacity="0.12" stroke="#22d3ee" stroke-opacity="0.5"/>
+    <text x="150" y="248" text-anchor="middle" fill="#67e8f9">~160 days of warning</text>
+    <rect x="250" y="226" width="164" height="34" rx="17" fill="#a3e635" fill-opacity="0.12" stroke="#a3e635" stroke-opacity="0.5"/>
+    <text x="332" y="248" text-anchor="middle" fill="#bef264">0 false alarms / 26 h</text>
+    <rect x="426" y="226" width="148" height="34" rx="17" fill="#c4b5fd" fill-opacity="0.12" stroke="#c4b5fd" stroke-opacity="0.5"/>
+    <text x="500" y="248" text-anchor="middle" fill="#ddd6fe">200 machines live</text>
+  </g>
+
+  <!-- live indicator -->
+  <circle cx="1128" cy="44" r="6" fill="#ef4444" class="pulse"/>
+  <text x="1116" y="49" text-anchor="end" class="mono" font-size="13" fill="#fca5a5">LIVE · M1 health</text>
+
+  <!-- health trace panel -->
+  <g transform="translate(650 72) scale(0.9)">
+    <rect x="0" y="0" width="560" height="200" rx="12" fill="#020617" fill-opacity="0.55" stroke="#334155"/>
+    <line x1="0" y1="40" x2="560" y2="40" stroke="#22c55e" stroke-opacity="0.25" stroke-dasharray="4 6"/>
+    <text x="8" y="34" class="mono" font-size="11" fill="#4ade80" fill-opacity="0.8">100 %</text>
+    <line x1="0" y1="72" x2="560" y2="72" stroke="#f59e0b" stroke-opacity="0.35" stroke-dasharray="4 6"/>
+    <text x="8" y="66" class="mono" font-size="11" fill="#fbbf24" fill-opacity="0.8">80 % AI threshold</text>
+    <line x1="0" y1="168" x2="560" y2="168" stroke="#ef4444" stroke-opacity="0.35" stroke-dasharray="4 6"/>
+    <text x="8" y="162" class="mono" font-size="11" fill="#f87171" fill-opacity="0.8">failure</text>
+
+    <!-- health falls slowly then fast, with sensor noise -->
+    <path class="line" filter="url(#glow)" fill="none" stroke="url(#trace)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"
+      d="M10 42 L30 40 L45 43 L60 39 L75 42 L90 40 L105 44 L120 41 L135 46 L150 49 L165 55 L180 62 L195 70 L210 76 L225 82 L240 86 L255 91 L270 94 L285 99 L300 102 L315 106 L330 109 L345 113 L360 117 L375 121 L390 125 L405 130 L420 135 L435 141 L450 148 L462 155 L472 162 L480 167 L488 172 L496 166 L504 175 L512 169 L520 176 L530 170 L540 177 L550 172"/>
+
+    <!-- AI warning marker -->
+    <g class="warn">
+      <line x1="200" y1="20" x2="200" y2="188" stroke="#22d3ee" stroke-width="2"/>
+      <rect x="208" y="12" width="150" height="24" rx="6" fill="#0e7490"/>
+      <text x="283" y="29" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#ecfeff">AI warning · t+44 s</text>
+    </g>
+    <!-- plant limit marker -->
+    <g class="limit">
+      <line x1="452" y1="20" x2="452" y2="188" stroke="#f97316" stroke-width="2"/>
+      <rect x="312" y="44" width="132" height="24" rx="6" fill="#9a3412"/>
+      <text x="378" y="61" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#ffedd5">plant limit · t+267 s</text>
+    </g>
+    <rect class="scan" x="0" y="1" width="2" height="198" fill="#67e8f9" fill-opacity="0.35"/>
+  </g>
+</svg>

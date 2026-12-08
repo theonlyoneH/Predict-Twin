@@ -33,6 +33,9 @@
 - An expired session during a 3D model upload now brings back the login form instead of only an error text.
 
 ### Changed
+- **README redesigned:** animated banner, data-flow and lead-time graphics (`docs/*.svg`), badges, Mermaid
+  diagrams (architecture, scoring sequence, machine and alert life cycles, model, wizard, twins, releases, tests),
+  collapsible reference sections; security and limitations brought up to date for v1.1.
 - `DEMO.md` corrected after an API-level rehearsal (local login needs `AUTH_*` in `backend/.env`; leave the OPC UA user
   empty for the simulators; dirty-lens wording and button names).
 

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-label="Days of warning before failure: AI early warning 163, graded health 149, smoothed 3 sigma rule 170 with false alarms, raw 3 sigma 141, temperature limit 16, current limit 11, vibration limit 5">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#140f2e"/>
+    </linearGradient>
+    <linearGradient id="ai" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0891b2"/><stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="md" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7c3aed"/><stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#64748b"/>
+    </linearGradient>
+    <linearGradient id="plant" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#c2410c"/><stop offset="1" stop-color="#fb923c"/>
+    </linearGradient>
+    <style>
+      .t { font-family: 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: Consolas, 'SF Mono', Menlo, monospace; }
+      .bar { transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: grow 7s cubic-bezier(.2,.8,.2,1) infinite; }
+      @keyframes grow { 0% { transform: scaleX(0); opacity: 1; } 22%, 90% { transform: scaleX(1); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } }
+      .val { opacity: 0; animation: val 7s ease infinite; }
+      @keyframes val { 0%, 20% { opacity: 0; } 26%, 90% { opacity: 1; } 100% { opacity: 0; } }
+      .d1 { animation-delay: 0s; } .d2 { animation-delay: .12s; } .d3 { animation-delay: .24s; }
+      .d4 { animation-delay: .36s; } .d5 { animation-delay: .48s; } .d6 { animation-delay: .6s; } .d7 { animation-delay: .72s; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="420" rx="18" fill="url(#bg)"/>
+  <text x="40" y="46" class="t" font-size="22" font-weight="800" fill="#f1f5f9">How many days before failure does each alarm fire?</text>
+  <text x="40" y="72" class="t" font-size="14" fill="#94a3b8">23 run-to-failure cycles (20 synthetic + 3 held-out pipeline cycles), real-time days = demo lead × speed factor</text>
+
+  <!-- gridlines: 0..180 days over 700 px starting at x=330 -->
+  <g class="mono" font-size="11" fill="#64748b">
+    <line x1="330" y1="92" x2="330" y2="378" stroke="#334155"/>
+    <line x1="524.4" y1="92" x2="524.4" y2="378" stroke="#1e293b"/>
+    <line x1="718.9" y1="92" x2="718.9" y2="378" stroke="#1e293b"/>
+    <line x1="913.3" y1="92" x2="913.3" y2="378" stroke="#1e293b"/>
+    <text x="330" y="396" text-anchor="middle">0</text>
+    <text x="524.4" y="396" text-anchor="middle">50</text>
+    <text x="718.9" y="396" text-anchor="middle">100</text>
+    <text x="913.3" y="396" text-anchor="middle">150 days</text>
+  </g>
+
+  <g class="t" font-size="14">
+    <!-- 1 AI early warning 163 -->
+    <text x="316" y="113" text-anchor="end" font-weight="700" fill="#67e8f9">AI early warning (IF)</text>
+    <rect class="bar d1" x="330" y="96" width="633.9" height="24" rx="6" fill="url(#ai)"/>
+    <text class="val d1" x="972" y="113" font-weight="800" fill="#67e8f9">163 d · 0 false alarms</text>
+
+    <!-- 2 MD graded 149 -->
+    <text x="316" y="151" text-anchor="end" font-weight="700" fill="#c4b5fd">Graded health &lt; 80 % (v2)</text>
+    <rect class="bar d2" x="330" y="134" width="579.4" height="24" rx="6" fill="url(#md)"/>
+    <text class="val d2" x="918" y="151" font-weight="800" fill="#c4b5fd">149 d · 0 false alarms</text>
+
+    <!-- 3 smoothed 3 sigma 170 -->
+    <text x="316" y="189" text-anchor="end" fill="#cbd5e1">best smoothed 3σ rule</text>
+    <rect class="bar d3" x="330" y="172" width="661.1" height="24" rx="6" fill="url(#rule)"/>
+    <text class="val d3" x="1000" y="189" fill="#fca5a5">170 d · 0.08–0.17 false/h</text>
+
+    <!-- 4 raw 3 sigma 141 -->
+    <text x="316" y="227" text-anchor="end" fill="#cbd5e1">best raw 3σ rule</text>
+    <rect class="bar d4" x="330" y="210" width="548.3" height="24" rx="6" fill="url(#rule)"/>
+    <text class="val d4" x="887" y="227" fill="#cbd5e1">141 d</text>
+
+    <!-- 5 temperature 16 -->
+    <text x="316" y="265" text-anchor="end" fill="#fdba74">temperature &gt; 75 °C</text>
+    <rect class="bar d5" x="330" y="248" width="62.2" height="24" rx="6" fill="url(#plant)"/>
+    <text class="val d5" x="401" y="265" font-weight="700" fill="#fdba74">16 d</text>
+
+    <!-- 6 current 11 -->
+    <text x="316" y="303" text-anchor="end" fill="#fdba74">current &gt; 15 A</text>
+    <rect class="bar d6" x="330" y="286" width="42.8" height="24" rx="6" fill="url(#plant)"/>
+    <text class="val d6" x="382" y="303" font-weight="700" fill="#fdba74">11 d</text>
+
+    <!-- 7 vibration 5 -->
+    <text x="316" y="341" text-anchor="end" fill="#fdba74">vibration &gt; 7.1 mm/s (ISO)</text>
+    <rect class="bar d7" x="330" y="324" width="19.4" height="24" rx="6" fill="url(#plant)"/>
+    <text class="val d7" x="358" y="341" font-weight="700" fill="#fdba74">5 d</text>
+  </g>
+
+  <g class="t" font-size="12">
+    <rect x="560" y="246" width="12" height="12" rx="3" fill="#22d3ee"/><text x="578" y="257" fill="#94a3b8">AI (this project)</text>
+    <rect x="700" y="246" width="12" height="12" rx="3" fill="#64748b"/><text x="718" y="257" fill="#94a3b8">statistical baseline</text>
+    <rect x="860" y="246" width="12" height="12" rx="3" fill="#fb923c"/><text x="878" y="257" fill="#94a3b8">plant alarm limits</text>
+  </g>
+</svg>
