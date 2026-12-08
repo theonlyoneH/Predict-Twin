@@ -13,6 +13,7 @@
     "smoke": "cd backend && npx tsx ../scripts/smoke.ts",
     "dev:core": "concurrently -k -n sim,api,ml,web -c cyan,green,magenta,yellow \"npm --prefix simulator run dev\" \"npm --prefix backend run dev\" \"npm run scorer\" \"npm --prefix frontend run dev\"",
     "setup": "node scripts/setup-demo.mjs",
+    "opcua:trust": "node scripts/opcua-trust.mjs",
     "twin-gen": "node twin-gen/run.mjs",
     "twin-gen:install": "node twin-gen/install.mjs"
   },

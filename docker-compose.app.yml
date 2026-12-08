@@ -3,6 +3,10 @@
 #   npm run stack           # docker compose -f docker-compose.yml -f docker-compose.app.yml up -d --build
 #   -> UI http://localhost:8080 (log in as admin), API for scripts http://localhost:4000
 # The photo-to-3D generator (twin-gen) needs the host GPU and stays outside: run `npm run twin-gen` on the host.
+# OPC UA servers here do NOT trust new client certificates on their own (secure connections: Sign / SignAndEncrypt).
+# After switching a connection to a secure mode, trust the backend once (see scripts/opcua-trust.mjs):
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml run --rm setup node opcua-trust.mjs /pki list
+#   docker compose -f docker-compose.yml -f docker-compose.app.yml run --rm setup node opcua-trust.mjs /pki trust PredictTwinBackend
 services:
   # ---- simulated plant ------------------------------------------------------------------
   simulator:
@@ -13,8 +17,10 @@ services:
       OPCUA_ALLOW_INSECURE: ${OPCUA_ALLOW_INSECURE:-true}
       OPCUA_USER: ${OPCUA_USER:-}
       OPCUA_PASSWORD: ${OPCUA_PASSWORD:-}
-      OPCUA_AUTO_ACCEPT_CERTS: ${OPCUA_AUTO_ACCEPT_CERTS:-true}
+      OPCUA_AUTO_ACCEPT_CERTS: ${OPCUA_AUTO_ACCEPT_CERTS:-false}
       OPCUA_PKI_DIR: /app/pki
+    volumes:
+      - pki-simulator:/app/pki       # own certificate + trusted / rejected clients survive a rebuild
 
   devices:
     build: ./simulator
@@ -22,12 +28,16 @@ services:
     command: ["npx", "tsx", "src/devices.ts"]
     restart: unless-stopped
     environment: *opcua-server
+    volumes:
+      - pki-devices:/app/pki
 
   pi:
     build: ./pi-agent
     hostname: pi
     restart: unless-stopped
     environment: *opcua-server
+    volumes:
+      - pki-pi:/app/pki
 
   # ---- application ------------------------------------------------------------------------
   scorer:
@@ -78,6 +88,9 @@ services:
     working_dir: /scripts
     volumes:
       - ./scripts:/scripts:ro
+      - pki-simulator:/pki/simulator  # for opcua-trust.mjs
+      - pki-devices:/pki/devices
+      - pki-pi:/pki/pi
     environment:
       BACKEND_URL: http://backend:4000
       PT_USER: ${AUTH_ADMIN_USER:-admin}
@@ -90,3 +103,6 @@ services:
 volumes:
   models:
   twins:
+  pki-simulator:
+  pki-devices:
+  pki-pi:

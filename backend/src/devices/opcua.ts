@@ -33,7 +33,8 @@ import type { MachineConfig, OpcUaAddress, OpcUaConnConfig } from './types';
  * Client security for one connection: message security (None / Sign / SignAndEncrypt + policy) and the user identity.
  * node-opcua creates the client's application certificate on first use (PKI folder under OPCUA_PKI_DIR, default
  * node-opcua's per-user folder). With Sign/SignAndEncrypt the server must trust that certificate (servers in this
- * repo accept new ones automatically unless OPCUA_AUTO_ACCEPT_CERTS=false; then copy it into the server's pki/trusted).
+ * repo accept new ones automatically unless OPCUA_AUTO_ACCEPT_CERTS=false, the default in the Docker stack; then trust it
+ * once with scripts/opcua-trust.mjs, e.g. `npm run opcua:trust -- simulator/pki trust PredictTwinBackend`).
  */
 export function clientSecurity(c: Partial<OpcUaConnConfig> = {}) {
   const mode = c.securityMode ?? appConfig.opcuaSecurityMode;
