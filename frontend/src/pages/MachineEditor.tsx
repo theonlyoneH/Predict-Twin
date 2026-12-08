@@ -245,7 +245,19 @@ export function MachineEditor() {
 
           {profile.simulatable && kind === 'opcua' && !editId && (
             <label className="check-row">
-              <input type="checkbox" checked={simulated} onChange={(e) => setSimulated(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={simulated}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setSimulated(on);
+                  // A new simulated pump gets its own node prefix (its name). Keeping the profile's default ("M1")
+                  // would point it at the existing M1 on the simulator.
+                  const dflt = profile.defaultPrefix ?? '';
+                  if (on && prefix === dflt) setPrefix('');
+                  else if (!on && prefix === '') setPrefix(dflt);
+                }}
+              />
               <span>
                 <strong>Create a new simulated pump</strong> on the Predict-Twin simulator behind this connection
                 <span className="muted small"> (it gets Start degrading / Reset controls)</span>

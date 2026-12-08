@@ -1,20 +1,22 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
-import { AuthGate, useAuth } from './auth';
+import { AuthGate, bodyRole, useAuth } from './auth';
 import { ToastHost } from './components/Alerts';
 import { Shell } from './components/Shell';
 import { ConfirmProvider, EmptyState } from './components/ui';
 import { FleetProvider, useMachineNames } from './hooks/useData';
+import { AccountPage } from './pages/AccountPage';
 import { AlertsPage } from './pages/AlertsPage';
 import { FleetPage } from './pages/FleetPage';
 import { MachineEditor } from './pages/MachineEditor';
 import { MachinePage } from './pages/MachinePage';
 import { MachinesPage } from './pages/MachinesPage';
+import { UsersPage } from './pages/UsersPage';
 
 function Routed() {
   const names = useMachineNames();
   const { user, enabled } = useAuth();
   // CSS hides .admin-only / .operator-only controls for lower roles (the API refuses them anyway)
-  document.body.dataset.role = enabled ? (user?.role ?? 'viewer') : 'admin';
+  document.body.dataset.role = bodyRole(enabled, user);
   return (
     <ToastHost names={names}>
       <Shell>
@@ -26,6 +28,8 @@ function Routed() {
           <Route path="/machines/:id" element={<MachinePage />} />
           <Route path="/machines/:id/:tab" element={<MachinePage />} />
           <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/account" element={<AccountPage />} />
           <Route path="*" element={<EmptyState title="Page not found">This page does not exist. Use the menu to go back to the fleet.</EmptyState>} />
         </Routes>
       </Shell>

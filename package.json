@@ -9,7 +9,7 @@
     "stack:logs": "docker compose -f docker-compose.yml -f docker-compose.app.yml logs -f --tail 50",
     "dev": "node scripts/dev.mjs",
     "scorer": "node scripts/py.mjs -m uvicorn service.app:app --port 8000",
-    "test": "npm --prefix simulator test && npm --prefix backend test && npm --prefix pi-agent test && node scripts/py.mjs -m pytest -q",
+    "test": "npm --prefix simulator test && npm --prefix backend test && npm --prefix pi-agent test && npm --prefix frontend test && node scripts/py.mjs -m pytest -q",
     "smoke": "cd backend && npx tsx ../scripts/smoke.ts",
     "dev:core": "concurrently -k -n sim,api,ml,web -c cyan,green,magenta,yellow \"npm --prefix simulator run dev\" \"npm --prefix backend run dev\" \"npm run scorer\" \"npm --prefix frontend run dev\"",
     "setup": "node scripts/setup-demo.mjs",

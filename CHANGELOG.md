@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.1 (in progress, frontend branch `feat/v1.1-frontend`)
+
+Backend items (real-speed RUL history, users in the database, HTTPS, OPC UA certificate trust, load test) are on
+`feat/v1.1-backend` and are listed here once merged.
+
+### Added
+- **Frontend tests:** Vitest + Testing Library in jsdom, 72 tests for the login flow, role-aware controls (with the real
+  role rule from `styles.css`), alerts list and toasts, add-machine wizard and machine editor, remaining-useful-life
+  card, long-term health card, Users and Account pages and the API client. `npm test` in `frontend/`; the root
+  `npm test` now runs them too.
+- **Long-term health** card on the machine overview (mean and lowest health per 10 minutes, 7 / 30 days, table, CSV);
+  the remaining-life card says "from N days of history" when the estimate comes from it. Needs the
+  `/health/history` endpoint from `feat/v1.1-backend`; with an older backend the card says the history is not available.
+- **Users** page for admins (`/users`): add, change role, set password, remove; `.env` users read-only; the last admin
+  and your own account cannot be demoted or removed. **Account** page (`/account`) to change your own password.
+
+### Fixed
+- Add-machine wizard: a new **simulated pump** no longer keeps the pump profile's node prefix `M1` (it pointed at the
+  existing M1 on the simulator); the machine name is used, as the placeholder said.
+- An expired session during a 3D model upload now brings back the login form instead of only an error text.
+
+### Changed
+- `DEMO.md` corrected after an API-level rehearsal (local login needs `AUTH_*` in `backend/.env`; leave the OPC UA user
+  empty for the simulators; dirty-lens wording and button names).
+
 ## v1.0 (Phase 3: security, deployment, RUL, notifications)
 
 ### Added

@@ -51,6 +51,8 @@ export interface HealthResult {
   /** Remaining-useful-life band: P10 / P90 in real seconds. */
   rulLowS?: number | null;
   rulHighS?: number | null;
+  /** Where the RUL came from: the 10-minute long-term history (real speed) or the 5-minute window (fast simulator). */
+  rulSource?: 'history' | 'window' | null;
   modelVersion: string | null;
 }
 
@@ -136,6 +138,30 @@ export interface LimitsConfig {
 }
 
 /** One downsampled health bucket (GET /health?bucket=). */
+/** One 10-minute point of the long-term health history (GET /health/history). */
+export interface HealthHistoryPoint {
+  /** Start of the 10-minute bucket. */
+  ts: string;
+  /** Mean health in the bucket. */
+  healthPct: number;
+  /** Worst health in the bucket. */
+  healthMin: number;
+  /** Scores in the bucket. */
+  n: number;
+}
+
+export type UserRole = 'viewer' | 'operator' | 'admin';
+
+/** A login account (GET /api/users). `env` users are defined in .env and cannot be changed in the app. */
+export interface ManagedUser {
+  id: number;
+  name: string;
+  role: UserRole;
+  source: 'env' | 'db';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface HealthBucket {
   ts: string;
   healthPct: number | null;
