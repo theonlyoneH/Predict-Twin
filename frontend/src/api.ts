@@ -88,6 +88,7 @@ export const api = {
       body: file,
     });
     const body = await res.json().catch(() => ({}));
+    if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
     return body as TwinInfo;
   },
