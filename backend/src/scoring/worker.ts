@@ -56,6 +56,11 @@ export interface WorkerOptions {
   capacity?: number;
   /** Most /score requests in flight at once (default 4). */
   concurrency?: number;
+  /**
+   * Machines per POST /score/batch (default 1 = one /score per machine). Batching lets the scorer run one model
+   * call for many machines; a scorer without /score/batch (404) is used machine by machine.
+   */
+  batchSize?: number;
   getMachines: () => ScoreMachine[];
   store: (rows: HealthResult[]) => Promise<void>;
   onHealth: (latest: HealthResult) => void;
@@ -112,6 +117,14 @@ export function newResults(results: ScorerResult[], lastTs: number | undefined):
 /** The scorer could not be reached or answered 5xx: counts towards "scorer down". */
 export class ScorerUnreachableError extends Error {}
 
+/** One item of POST /score/batch's answer. */
+interface BatchItem {
+  ok: boolean;
+  status_code: number;
+  error?: string | null;
+  result?: ScorerResponse | null;
+}
+
 export class ScoringWorker {
   private buffers = new Map<number, RingBuffer<LiveReading>>();
   private lastScoredTs = new Map<number, number>();
@@ -128,6 +141,8 @@ export class ScoringWorker {
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
   private readonly capacity: number;
+  /** The scorer answered 404 to /score/batch (older version): score one machine per request. */
+  private batchUnsupported = false;
 
   constructor(private readonly opts: WorkerOptions) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -200,26 +215,72 @@ export class ScoringWorker {
    */
   private async scoreAll(machines: ScoreMachine[]): Promise<PromiseSettledResult<void>[]> {
     const limit = Math.max(1, this.opts.concurrency ?? 4);
+    const size = this.batchUnsupported ? 1 : Math.max(1, this.opts.batchSize ?? 1);
+    const chunks: ScoreMachine[][] = [];
+    for (let i = 0; i < machines.length; i += size) chunks.push(machines.slice(i, i + size));
     const out: PromiseSettledResult<void>[] = [];
     let next = 0;
     let ok = 0;
     let unreachable = 0;
     const lane = async () => {
-      while (next < machines.length) {
+      while (next < chunks.length) {
         if (ok === 0 && unreachable > 0) return; // scorer down: let the batch in flight finish, start no more
-        const m = machines[next++];
-        try {
-          await this.scoreMachine(m);
-          out.push({ status: 'fulfilled', value: undefined });
-          ok++;
-        } catch (reason) {
-          out.push({ status: 'rejected', reason });
-          if (reason instanceof ScorerUnreachableError) unreachable++;
+        const chunk = chunks[next++];
+        const settled = chunk.length === 1 && size === 1 ? [await this.settle(() => this.scoreMachine(chunk[0]))] : await this.scoreBatch(chunk);
+        for (const s of settled) {
+          out.push(s);
+          if (s.status === 'fulfilled') ok++;
+          else if (s.reason instanceof ScorerUnreachableError) unreachable++;
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(limit, machines.length) }, lane));
+    await Promise.all(Array.from({ length: Math.min(limit, chunks.length) }, lane));
     return out;
+  }
+
+  private async settle(fn: () => Promise<void>): Promise<PromiseSettledResult<void>> {
+    try {
+      await fn();
+      return { status: 'fulfilled', value: undefined };
+    } catch (reason) {
+      return { status: 'rejected', reason };
+    }
+  }
+
+  /** Score several machines with one POST /score/batch; one settled result per machine, in order. */
+  private async scoreBatch(ms: ScoreMachine[]): Promise<PromiseSettledResult<void>[]> {
+    const reqs = ms.map((m) => this.request(m));
+    let res: Response;
+    try {
+      res = await this.post('/score/batch', { items: reqs.map((r) => r.body) });
+    } catch (err) {
+      const e = new ScorerUnreachableError(`batch of ${ms.length}: ${(err as Error).message}`);
+      return ms.map(() => ({ status: 'rejected', reason: e }));
+    }
+    if (res.status === 404) {
+      this.batchUnsupported = true;
+      this.log('[scoring] scorer has no /score/batch (older version): scoring one machine per request');
+      const out: PromiseSettledResult<void>[] = [];
+      for (const m of ms) out.push(await this.settle(() => this.scoreMachine(m)));
+      return out;
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const msg = `batch of ${ms.length}: /score/batch ${res.status} ${text.slice(0, 200)}`;
+      const e = res.status >= 500 ? new ScorerUnreachableError(msg) : new Error(msg);
+      return ms.map(() => ({ status: 'rejected', reason: e }));
+    }
+    const items = ((await res.json()) as { results?: BatchItem[] }).results ?? [];
+    return Promise.all(
+      ms.map((m, i) =>
+        this.settle(async () => {
+          const it = items[i];
+          if (!it) throw new Error(`${m.name}: /score/batch gave no result`);
+          if (!it.ok || !it.result) throw new Error(`${m.name}: /score ${it.status_code} ${(it.error ?? '').slice(0, 200)}`);
+          await this.apply(m, it.result, reqs[i].epoch);
+        }),
+      ),
+    );
   }
 
   /** One scoring pass. Skipped if the previous one is still running or the scorer is in backoff. */
@@ -259,19 +320,21 @@ export class ScoringWorker {
     this.opts.onScorerState(s);
   }
 
-  private async scoreMachine(m: ScoreMachine): Promise<void> {
+  /** The /score request body for a machine's current window. */
+  private request(m: ScoreMachine): { body: Record<string, unknown>; epoch: number } {
     const buf = this.buffers.get(m.id)!;
     const rows = buf.toArray();
     const cutoff = new Date(rows[rows.length - 1].ts).getTime() - this.opts.windowS * 1000;
     const window = rows.filter((r) => new Date(r.ts).getTime() > cutoff);
-    const epoch = this.epoch.get(m.id) ?? 0;
-
-    const body = {
+    const last = this.lastScoredTs.get(m.id);
+    const body: Record<string, unknown> = {
       machine: m.name,
       machine_id: m.id,
       profile: m.profile,
       features: m.features,
       speed_factor: m.speedFactor ?? undefined,
+      // the scorer still sees the whole window but only returns what is new (smaller answers)
+      since: last === undefined ? undefined : new Date(last).toISOString(),
       readings: window.map((r) => {
         const vals = (r.values ?? r) as Record<string, unknown>;
         return { ts: r.ts, ...Object.fromEntries(m.features.map((f) => [f, vals[f]])) };
@@ -279,27 +342,45 @@ export class ScoringWorker {
     };
     const history = this.opts.historyFor?.(m.id);
     if (history?.length) Object.assign(body, { health_history: history, history_bucket_s: this.opts.historyBucketS ?? 600 });
+    return { body, epoch: this.epoch.get(m.id) ?? 0 };
+  }
+
+  /** POST JSON with the request timeout; network errors and timeouts become ScorerUnreachableError. */
+  private async post(path: string, body: unknown): Promise<Response> {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), this.opts.timeoutMs);
-    let res: Response;
     try {
-      res = await this.fetchImpl(`${this.opts.scorerUrl}/score`, {
+      return await this.fetchImpl(`${this.opts.scorerUrl}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
     } catch (err) {
-      throw new ScorerUnreachableError(`${m.name}: ${(err as Error).name === 'AbortError' ? 'timeout' : (err as Error).message}`);
+      throw new ScorerUnreachableError((err as Error).name === 'AbortError' ? 'timeout' : (err as Error).message);
     } finally {
       clearTimeout(t);
+    }
+  }
+
+  private async scoreMachine(m: ScoreMachine): Promise<void> {
+    const { body, epoch } = this.request(m);
+    let res: Response;
+    try {
+      res = await this.post('/score', body);
+    } catch (err) {
+      throw new ScorerUnreachableError(`${m.name}: ${(err as Error).message}`);
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       const msg = `${m.name}: /score ${res.status} ${text.slice(0, 200)}`;
       throw res.status >= 500 ? new ScorerUnreachableError(msg) : new Error(msg);
     }
-    const out = (await res.json()) as ScorerResponse;
+    await this.apply(m, (await res.json()) as ScorerResponse, epoch);
+  }
+
+  /** Store and broadcast the new results of one machine's answer. */
+  private async apply(m: ScoreMachine, out: ScorerResponse, epoch: number): Promise<void> {
     if ((this.epoch.get(m.id) ?? 0) !== epoch) return; // machine was reset meanwhile
     if (out.status === 'untrained') {
       this.opts.onModel?.(m.id, 'untrained', null);

@@ -44,6 +44,9 @@ services:
   scorer:
     build: ./ml
     restart: unless-stopped
+    environment:
+      # uvicorn worker processes (about 400 MB RAM each); 1 is enough up to ~250 machines with batching
+      WEB_CONCURRENCY: ${SCORER_WORKERS:-1}
     volumes:
       - models:/app/ml/models
 

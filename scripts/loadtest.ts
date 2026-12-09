@@ -76,31 +76,42 @@ interface ProcSample {
 /** CPU seconds and RSS of the processes whose command line matches each pattern (Windows: CIM, else ps). */
 function sampleProcs(patterns: Record<string, RegExp>): Record<string, ProcSample> {
   const out: Record<string, ProcSample> = Object.fromEntries(Object.keys(patterns).map((k) => [k, { cpuS: 0, rssMb: 0 }]));
-  let rows: { cmd: string; cpuS: number; rssMb: number }[] = [];
+  let rows: { pid: number; ppid: number; cmd: string; cpuS: number; rssMb: number }[] = [];
   if (process.platform === 'win32') {
     const ps =
       "Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='python.exe'\" | ForEach-Object { " +
       "$p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($p) { " +
-      "'{0}\t{1}\t{2}' -f $p.TotalProcessorTime.TotalSeconds, ($p.WorkingSet64/1MB), $_.CommandLine } }";
+      "'{0}	{1}	{2}	{3}	{4}' -f $_.ProcessId, $_.ParentProcessId, $p.TotalProcessorTime.TotalSeconds, ($p.WorkingSet64/1MB), $_.CommandLine } }";
     const text = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8', maxBuffer: 16 << 20 });
-    rows = text.split(/\r?\n/).filter(Boolean).map((l) => {
-      const [cpu, rss, ...cmd] = l.split('\t');
-      return { cpuS: Number(cpu.replace(',', '.')), rssMb: Number(rss.replace(',', '.')), cmd: cmd.join('\t') };
+    rows = text.split(/?
+/).filter(Boolean).map((l) => {
+      const [pid, ppid, cpu, rss, ...cmd] = l.split('	');
+      return { pid: Number(pid), ppid: Number(ppid), cpuS: Number(cpu.replace(',', '.')), rssMb: Number(rss.replace(',', '.')), cmd: cmd.join('	') };
     });
   } else {
-    const text = execFileSync('ps', ['-eo', 'cputimes=,rss=,args='], { encoding: 'utf8', maxBuffer: 16 << 20 });
-    rows = text.split('\n').filter(Boolean).map((l) => {
-      const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
-      return m ? { cpuS: Number(m[1]), rssMb: Number(m[2]) / 1024, cmd: m[3] } : { cpuS: 0, rssMb: 0, cmd: '' };
+    const text = execFileSync('ps', ['-eo', 'pid=,ppid=,cputimes=,rss=,args='], { encoding: 'utf8', maxBuffer: 16 << 20 });
+    rows = text.split('
+').filter(Boolean).map((l) => {
+      const m = l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
+      return m
+        ? { pid: Number(m[1]), ppid: Number(m[2]), cpuS: Number(m[3]), rssMb: Number(m[4]) / 1024, cmd: m[5] }
+        : { pid: 0, ppid: 0, cpuS: 0, rssMb: 0, cmd: '' };
     });
   }
+  // a process counts for a service when it or one of its parents matches (uvicorn --workers children, the
+  // Windows venv launcher's real python.exe), but only once
+  const byPid = new Map(rows.map((r) => [r.pid, r]));
+  const owner = (r: (typeof rows)[number]): string | null => {
+    for (let cur: (typeof rows)[number] | undefined = r, hops = 0; cur && hops < 6; cur = byPid.get(cur.ppid), hops++) {
+      for (const [k, re] of Object.entries(patterns)) if (re.test(cur.cmd)) return k;
+    }
+    return null;
+  };
   for (const r of rows) {
-    for (const [k, re] of Object.entries(patterns)) {
-      if (re.test(r.cmd)) {
-        out[k].cpuS += r.cpuS;
-        out[k].rssMb += r.rssMb;
-        break;
-      }
+    const k = owner(r);
+    if (k) {
+      out[k].cpuS += r.cpuS;
+      out[k].rssMb += r.rssMb;
     }
   }
   return out;

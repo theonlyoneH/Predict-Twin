@@ -182,3 +182,49 @@ def test_train_then_score_new_machine(model_dir):
 
 def test_train_validation(client):
     assert client.post("/train", json={"machine": "X", "features": ["a"], "readings": [{"ts": "2026-01-01T00:00:00Z", "a": 1}]}).status_code == 422
+
+
+# ---- v1.2: /score/batch and "since" ---------------------------------------------------------------------------
+
+
+def test_batch_matches_single_calls(client):
+    reqs = [_payload(90, seed=s) for s in (1, 2, 3)] + [_payload(40, mode="normal", seed=4)]
+    single = [client.post("/score", json=r).json() for r in reqs]
+    r = client.post("/score/batch", json={"items": reqs})
+    assert r.status_code == 200, r.text
+    items = r.json()["results"]
+    assert [i["ok"] for i in items] == [True] * 4
+    for one, item in zip(single, items):
+        got = item["result"]
+        assert len(got["results"]) == len(one["results"])
+        for a, b in zip(one["results"], got["results"]):
+            for k in ("anomaly_score", "health_pct", "failure_risk", "if_health", "md_score"):
+                assert a[k] == pytest.approx(b[k], rel=1e-9, abs=1e-12), k
+        assert got["latest"] == one["latest"]
+
+
+def test_batch_reports_errors_per_item(client):
+    bad = _payload(60)
+    for row in bad["readings"]:
+        del row["rpm"]
+    items = [_payload(60), bad, {**_payload(60), "profile": "laser"}]
+    body = client.post("/score/batch", json={"items": items}).json()["results"]
+    assert body[0]["ok"] and len(body[0]["result"]["results"]) == 60
+    assert not body[1]["ok"] and body[1]["status_code"] == 422 and "rpm" in body[1]["error"]
+    assert body[2]["ok"] and body[2]["result"]["status"] == "untrained"
+
+
+def test_batch_limits(client):
+    assert client.post("/score/batch", json={"items": []}).status_code == 422
+    big = _payload(20_000, mode="normal")
+    assert client.post("/score/batch", json={"items": [big] * 11}).status_code == 422  # > 200k rows
+
+
+def test_since_returns_only_newer_results(client):
+    p = _payload(120)
+    full = client.post("/score", json=p).json()["results"]
+    since = p["readings"][-6]["ts"]
+    part = client.post("/score", json={**p, "since": since}).json()["results"]
+    assert [r["ts"] for r in part] == [r["ts"] for r in full[-5:]]
+    assert part[-1]["health_pct"] == full[-1]["health_pct"]
+    assert part[-1]["warmup"] is False

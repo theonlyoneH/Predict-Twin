@@ -25,6 +25,8 @@ export const config = {
   scoreTimeoutMs: num(process.env.SCORE_TIMEOUT_MS, 4000),
   // /score requests in flight at once (more queue inside the scorer and time out; see scripts/loadtest-results.md)
   scoreConcurrency: num(process.env.SCORE_CONCURRENCY, 4),
+  // machines per POST /score/batch (one model call for all of them); 1 = one /score per machine
+  scoreBatch: Math.max(1, Math.round(num(process.env.SCORE_BATCH, 25))),
   // Real-speed RUL: 10-minute health history sent with each /score call (max 4320 buckets = 30 days)
   historyBucketS: 600,
   historyMaxBuckets: num(process.env.HISTORY_MAX_BUCKETS, 4320),

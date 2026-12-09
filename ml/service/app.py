@@ -9,6 +9,15 @@ POST /score (contract v2, any sensor set)
               md_score, health_pct, failure_risk, contributions, deviation_sigma, warmup}], "latest": {"ttf_wall_s", "ttf_real_s", "rul_low_s", "rul_high_s", "rul_model", "rul_source"}}
     or       {"status": "untrained", "model_version": null, "results": [], ...} when the machine has no model yet.
 
+POST /score/batch {"items": [<a /score request>, ...]}  (v1.2)
+    scores up to 500 machines in one call; windows that share a model go through the Isolation Forest together,
+    which is what lets one scorer process keep up with hundreds of machines. Same numbers as /score.
+    response {"results": [{"ok": true, "status_code": 200, "result": <a /score response>} |
+                          {"ok": false, "status_code": 422, "error": "..."}]} in request order.
+
+Optional "since" (ISO) on any score request: return only results newer than it (the backend sends the newest
+health timestamp it already stored). The model still sees the whole window, so the numbers are unchanged.
+
 POST /train {"machine": "PI1", "features": [...], "residual": {...} | null, "readings": [...healthy rows...]}
     fits IF + Mahalanobis on the machine's own healthy data (no failure labels), saves models/<machine>.joblib.
 
@@ -26,11 +35,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from predict_twin_ml.scoring import FEATURES, fit_unsupervised, load_bundle, save_bundle, score_v2
+from predict_twin_ml.scoring import FEATURES, fit_unsupervised, load_bundle, model_scores, save_bundle, score_v2
 
 ML_DIR = Path(__file__).resolve().parents[1]
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$")
@@ -128,10 +138,26 @@ class ScoreRequest(BaseModel):
     # long downsampled health history since the last reset (real-speed RUL): [{"ts", "health_pct"}], oldest first
     health_history: list[HistoryPoint] | None = Field(None, max_length=20_000)
     history_bucket_s: float = Field(600.0, gt=0)
+    # only return results newer than this (the whole window is still scored)
+    since: datetime | None = None
 
     @model_validator(mode="after")
     def _check(self):
         self.readings = _check_rows(self.readings)
+        return self
+
+
+MAX_BATCH_ROWS = 200_000
+
+
+class BatchRequest(BaseModel):
+    items: list[ScoreRequest] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def _check(self):
+        rows = sum(len(i.readings) for i in self.items)
+        if rows > MAX_BATCH_ROWS:
+            raise ValueError(f"{rows} readings in one batch (at most {MAX_BATCH_ROWS})")
         return self
 
 
@@ -182,6 +208,28 @@ class ScoreResponse(BaseModel):
     latest: Latest
 
 
+class BatchItem(BaseModel):
+    ok: bool
+    status_code: int
+    error: str | None = None
+    result: ScoreResponse | None = None
+
+
+class BatchResponse(BaseModel):
+    results: list[BatchItem]
+
+
+class _ItemError(Exception):
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code, self.detail = status_code, detail
+
+
+def _utc(ts) -> pd.Timestamp:
+    t = pd.Timestamp(ts)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
 def _f(x) -> float | None:
     return None if x is None or not math.isfinite(float(x)) else float(x)
 
@@ -203,25 +251,31 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
         p = registry.path_for(None)
         return {"status": "ok", "default_model": p.name if p else None, "features": FEATURES, "models": registry.loaded()}
 
-    @app.post("/score", response_model=ScoreResponse)
-    def score(req: ScoreRequest) -> ScoreResponse:
-        hit = registry.get(req.machine, req.profile)
-        if hit is None:
-            return ScoreResponse(status="untrained", machine=req.machine, machine_id=req.machine_id, model_version=None, results=[],
-                                 latest=Latest(ttf_wall_s=None, ttf_real_s=None))
-        _, bundle = hit
+    def _untrained(req: ScoreRequest) -> ScoreResponse:
+        return ScoreResponse(status="untrained", machine=req.machine, machine_id=req.machine_id, model_version=None, results=[],
+                             latest=Latest(ttf_wall_s=None, ttf_real_s=None))
+
+    def _frame(req: ScoreRequest, bundle: dict) -> pd.DataFrame:
         df = pd.DataFrame(req.readings)
         missing = [f for f in bundle["features"] if f not in df]
         if missing:
-            raise HTTPException(422, f"readings are missing model features {missing}")
+            raise _ItemError(422, f"readings are missing model features {missing}")
+        return df
+
+    def _respond(req: ScoreRequest, bundle: dict, df: pd.DataFrame, pre: dict | None) -> ScoreResponse:
         history = None
         if req.health_history:
             history = {"ts": [p.ts for p in req.health_history], "health_pct": [p.health_pct for p in req.health_history],
                        "bucket_s": req.history_bucket_s}
-        out = score_v2(bundle, df, speed_factor=req.speed_factor, sample_period_s=req.sample_period_s, history=history)
+        out = score_v2(bundle, df, speed_factor=req.speed_factor, sample_period_s=req.sample_period_s, history=history, _pre=pre)
         win = int(bundle.get("smoothing_s") or 30)
         feats = bundle.get("model_features") or bundle["features"]
         contrib, dev, md = out["contributions"], out["deviation_sigma"], out["md_score"]
+        rows = range(len(df))
+        if req.since is not None:
+            ts = pd.to_datetime(df["ts"], utc=True, format="ISO8601")
+            since = _utc(req.since)
+            rows = np.flatnonzero((ts > since).to_numpy()).tolist()
         results = [
             ScoreResult(
                 ts=df["ts"].iloc[i],
@@ -235,7 +289,7 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
                 deviation_sigma=None if dev is None else {f: float(dev[i, j]) for j, f in enumerate(feats)},
                 warmup=i < win - 1,
             )
-            for i in range(len(df))
+            for i in rows
         ]
         return ScoreResponse(
             machine=req.machine,
@@ -251,6 +305,45 @@ def create_app(model_dir: Path | None = None, default_path: Path | None = None) 
                 rul_source=out.get("rul_source"),
             ),
         )
+
+    @app.post("/score", response_model=ScoreResponse)
+    def score(req: ScoreRequest) -> ScoreResponse:
+        hit = registry.get(req.machine, req.profile)
+        if hit is None:
+            return _untrained(req)
+        _, bundle = hit
+        try:
+            df = _frame(req, bundle)
+        except _ItemError as e:
+            raise HTTPException(e.status_code, e.detail) from e
+        return _respond(req, bundle, df, None)
+
+    @app.post("/score/batch", response_model=BatchResponse)
+    def score_batch(req: BatchRequest) -> BatchResponse:
+        items: list[BatchItem | None] = [None] * len(req.items)
+        groups: dict[int, tuple[dict, list[tuple[int, pd.DataFrame]]]] = {}
+        for k, r in enumerate(req.items):
+            hit = registry.get(r.machine, r.profile)
+            if hit is None:
+                items[k] = BatchItem(ok=True, status_code=200, result=_untrained(r))
+                continue
+            try:
+                groups.setdefault(id(hit[1]), (hit[1], []))[1].append((k, _frame(r, hit[1])))
+            except _ItemError as e:
+                items[k] = BatchItem(ok=False, status_code=e.status_code, error=e.detail)
+        for bundle, members in groups.values():
+            try:
+                pres = model_scores(bundle, [df for _, df in members])
+            except Exception as e:
+                for k, _ in members:
+                    items[k] = BatchItem(ok=False, status_code=500, error=f"{type(e).__name__}: {e}")
+                continue
+            for (k, df), pre in zip(members, pres):
+                try:
+                    items[k] = BatchItem(ok=True, status_code=200, result=_respond(req.items[k], bundle, df, pre))
+                except Exception as e:  # one bad window must not fail the other machines
+                    items[k] = BatchItem(ok=False, status_code=500, error=f"{type(e).__name__}: {e}")
+        return BatchResponse(results=items)
 
     @app.post("/train")
     def train(req: TrainRequest) -> dict:

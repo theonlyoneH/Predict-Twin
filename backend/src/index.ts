@@ -86,6 +86,7 @@ async function main(): Promise<void> {
     windowS: config.scoreWindowS,
     timeoutMs: config.scoreTimeoutMs,
     concurrency: config.scoreConcurrency,
+    batchSize: config.scoreBatch,
     featuresFor: (id) => fleet.featuresFor(id),
     getMachines: () =>
       fleet.allStatuses().map((s) => ({
