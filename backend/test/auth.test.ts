@@ -95,7 +95,9 @@ describe('HTTP guard', () => {
     expect((await fetch(`${base}/api/fleet`, { headers: { cookie: c } })).status).toBe(200);
     expect((await fetch(`${base}/api/machines/1/reset`, { method: 'POST', headers: { cookie: c } })).status).toBe(403);
 
-    const { token } = (await (await login('operator', 'o-pass')).json()) as { token: string };
+    const opLogin = (await (await login('operator', 'o-pass')).json()) as { token: string; user: { source: string } };
+    expect(opLogin.user.source).toBe('env');
+    const { token } = opLogin;
     const bearer = { authorization: `Bearer ${token}` };
     expect((await fetch(`${base}/api/machines/1/reset`, { method: 'POST', headers: bearer })).status).toBe(200);
     expect((await fetch(`${base}/api/machines/1`, { method: 'DELETE', headers: bearer })).status).toBe(403);
@@ -117,7 +119,9 @@ describe('HTTP guard', () => {
     const kim = (await created.json()) as { id: number; passwordHash?: string };
     expect(kim.passwordHash).toBeUndefined();
 
-    const { token } = (await (await login('kim', 'long-enough')).json()) as { token: string };
+    const kimLogin = (await (await login('kim', 'long-enough')).json()) as { token: string; user: { source: string } };
+    expect(kimLogin.user.source).toBe('db'); // the UI shows "Change password" without asking /me
+    const { token } = kimLogin;
     const asKim = { authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     expect((await fetch(`${base}/api/machines/1/reset`, { method: 'POST', headers: asKim })).status).toBe(200);
     expect((await fetch(`${base}/api/users`, { headers: asKim })).status).toBe(403);

@@ -313,7 +313,7 @@ export class Auth {
         this.failures.delete(ip);
         const token = this.sign(user);
         res.setHeader('Set-Cookie', this.cookie(token, this.opts.sessionHours * 3600));
-        res.json({ enabled: true, user, token });
+        res.json({ enabled: true, user: { ...user, source: this.cache.get(user.name)?.source ?? null }, token });
       })().catch(next);
     });
     r.post('/logout', (_req, res) => {

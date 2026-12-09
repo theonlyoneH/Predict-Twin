@@ -69,10 +69,12 @@ services:
       TRUST_PROXY: uniquelocal
       UI_URL: ${UI_URL:-https://localhost:8443}
       AUTH_SECURE_COOKIE: ${AUTH_SECURE_COOKIE:-true}   # the UI is served over HTTPS
+      OPCUA_PKI_DIR: /app/pki     # OPC UA client certificate: same one after a rebuild, so the servers' trust stays
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - twins:/data/twins
+      - pki-backend:/app/pki
     ports:
       - "127.0.0.1:${API_PORT:-4000}:4000"   # for scripts (smoke test); the UI goes through nginx
 
@@ -118,3 +120,4 @@ volumes:
   pki-simulator:
   pki-devices:
   pki-pi:
+  pki-backend:

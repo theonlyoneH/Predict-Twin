@@ -81,17 +81,15 @@ function sampleProcs(patterns: Record<string, RegExp>): Record<string, ProcSampl
     const ps =
       "Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='python.exe'\" | ForEach-Object { " +
       "$p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; if ($p) { " +
-      "'{0}	{1}	{2}	{3}	{4}' -f $_.ProcessId, $_.ParentProcessId, $p.TotalProcessorTime.TotalSeconds, ($p.WorkingSet64/1MB), $_.CommandLine } }";
+      "'{0}\t{1}\t{2}\t{3}\t{4}' -f $_.ProcessId, $_.ParentProcessId, $p.TotalProcessorTime.TotalSeconds, ($p.WorkingSet64/1MB), $_.CommandLine } }";
     const text = execFileSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8', maxBuffer: 16 << 20 });
-    rows = text.split(/?
-/).filter(Boolean).map((l) => {
-      const [pid, ppid, cpu, rss, ...cmd] = l.split('	');
-      return { pid: Number(pid), ppid: Number(ppid), cpuS: Number(cpu.replace(',', '.')), rssMb: Number(rss.replace(',', '.')), cmd: cmd.join('	') };
+    rows = text.split(/\r?\n/).filter(Boolean).map((l) => {
+      const [pid, ppid, cpu, rss, ...cmd] = l.split('\t');
+      return { pid: Number(pid), ppid: Number(ppid), cpuS: Number(cpu.replace(',', '.')), rssMb: Number(rss.replace(',', '.')), cmd: cmd.join('\t') };
     });
   } else {
     const text = execFileSync('ps', ['-eo', 'pid=,ppid=,cputimes=,rss=,args='], { encoding: 'utf8', maxBuffer: 16 << 20 });
-    rows = text.split('
-').filter(Boolean).map((l) => {
+    rows = text.split('\n').filter(Boolean).map((l) => {
       const m = l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/);
       return m
         ? { pid: Number(m[1]), ppid: Number(m[2]), cpuS: Number(m[3]), rssMb: Number(m[4]) / 1024, cmd: m[5] }
