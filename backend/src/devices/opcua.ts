@@ -6,6 +6,7 @@
  *         'sim' (machineId, {mode?, speedFactor?, wear?}), 'reset' (machineId)
  */
 import { EventEmitter } from 'node:events';
+import { join } from 'node:path';
 import {
   AttributeIds,
   BrowseDirection,
@@ -24,6 +25,7 @@ import {
   SecurityPolicy,
   StatusCode,
   TimestampsToReturn,
+  OPCUACertificateManager,
 } from 'node-opcua';
 import { scaleValue } from './decode';
 import { config as appConfig } from '../config';
@@ -47,6 +49,20 @@ export function clientSecurity(c: Partial<OpcUaConnConfig> = {}) {
     userIdentity: username ? { type: UserTokenType.UserName as const, userName: username, password } : { type: UserTokenType.Anonymous as const },
     label: `${mode}${mode === 'None' ? '' : `/${policy}`}${username ? `, user ${username}` : ''}`,
   };
+}
+
+let certManager: OPCUACertificateManager | undefined;
+
+/**
+ * With OPCUA_PKI_DIR set (the Docker stack mounts a volume there) the client certificate and the server certificates
+ * it has seen are kept in <OPCUA_PKI_DIR>/backend, so a rebuilt container presents the same certificate and the
+ * servers' one-time trust step stays valid. Without it node-opcua uses its per-user default folder (local dev).
+ * One manager for every client of this process (the live connections and "Test connection").
+ */
+export function clientCertificateOptions(env: NodeJS.ProcessEnv = process.env): { clientCertificateManager?: OPCUACertificateManager } {
+  if (!env.OPCUA_PKI_DIR) return {};
+  certManager ??= new OPCUACertificateManager({ rootFolder: join(env.OPCUA_PKI_DIR, 'backend'), automaticallyAcceptUnknownCertificate: true });
+  return { clientCertificateManager: certManager };
 }
 
 /** OPC UA StatusCode -> 0 good, 1 uncertain, 2 bad (top two bits of the code). */
@@ -105,6 +121,7 @@ export class OpcUaDriver extends EventEmitter {
     this.sec = clientSecurity(security);
     this.client = OPCUAClient.create({
       applicationName: 'PredictTwinBackend',
+      ...clientCertificateOptions(),
       endpointMustExist: false,
       securityMode: this.sec.securityMode,
       securityPolicy: this.sec.securityPolicy,
@@ -344,6 +361,7 @@ export async function probeOpcUa(
   const sec = clientSecurity(security);
   const client = OPCUAClient.create({
     applicationName: 'PredictTwinProbe',
+    ...clientCertificateOptions(),
     endpointMustExist: false,
     securityMode: sec.securityMode,
     securityPolicy: sec.securityPolicy,

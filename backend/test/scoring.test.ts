@@ -283,3 +283,118 @@ describe('ScoringWorker concurrency', () => {
     expect(states).toEqual(['down']);
   });
 });
+
+describe('ScoringWorker batches (v1.2)', () => {
+  const machines = Array.from({ length: 10 }, (_, i) => ({
+    id: i + 1, name: `P${i + 1}`, available: true, speedFactor: 51840, features: ['temperature', 'vibration', 'current', 'rpm'],
+  }));
+  /** A fake scorer with /score/batch: echoes each item like echoScorer; `fail` names get a per-item 422. */
+  function batchScorer(fail: string[] = []) {
+    const single = echoScorer();
+    return vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/score/batch')) return single(url, init);
+      const { items } = JSON.parse(String(init!.body)) as { items: { machine: string }[] };
+      const results = await Promise.all(
+        items.map(async (it) =>
+          fail.includes(it.machine)
+            ? { ok: false, status_code: 422, error: 'readings are missing model features' }
+            : { ok: true, status_code: 200, result: await (await single(url, { body: JSON.stringify(it) })).json() },
+        ),
+      );
+      return new Response(JSON.stringify({ results }), { status: 200 });
+    });
+  }
+  const fill = (w: ScoringWorker, upTo = 40) => {
+    for (const m of machines) for (let s = 0; s < upTo; s++) w.push(reading(m.id, s));
+  };
+
+  it('sends machines in batches of batchSize and stores every machine', async () => {
+    const fetchImpl = batchScorer();
+    const { w, health, stored } = makeWorker({ batchSize: 4, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    fill(w);
+    await w.tick();
+    const sizes = fetchImpl.mock.calls.map(([url, init]) => (expect(url).toBe('http://scorer/score/batch'), JSON.parse(String(init!.body)).items.length));
+    expect(sizes.sort()).toEqual([2, 4, 4]);
+    expect(new Set(health.map((h) => h.machineId)).size).toBe(10);
+    expect(stored.filter((h) => h.machineId === 3)).toHaveLength(11); // 40 readings - 29 warm-up
+  });
+
+  it('sends `since` once a machine has stored results', async () => {
+    const fetchImpl = batchScorer();
+    const { w } = makeWorker({ batchSize: 10, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    fill(w);
+    await w.tick();
+    for (const m of machines) w.push(reading(m.id, 40));
+    await w.tick();
+    const [first, second] = fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).items[0]);
+    expect(first.since).toBeUndefined();
+    expect(second.since).toBe(iso(39));
+  });
+
+  it('a failed item is logged without marking the scorer down or failing the others', async () => {
+    const logs: string[] = [];
+    const { w, health, states } = makeWorker({
+      batchSize: 10,
+      getMachines: () => machines,
+      fetchImpl: batchScorer(['P2']) as unknown as typeof fetch,
+      log: (m) => logs.push(m),
+    });
+    fill(w);
+    await w.tick();
+    expect(new Set(health.map((h) => h.machineId)).size).toBe(9);
+    expect(logs.some((l) => l.includes('P2: /score 422'))).toBe(true);
+    expect(states).toEqual(['up']);
+  });
+
+  it('falls back to one /score per machine when the scorer has no /score/batch', async () => {
+    const single = echoScorer();
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) =>
+      url.endsWith('/score/batch') ? new Response('Not Found', { status: 404 }) : single(url, init),
+    );
+    const { w, health } = makeWorker({ batchSize: 5, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    fill(w);
+    await w.tick();
+    expect(new Set(health.map((h) => h.machineId)).size).toBe(10);
+    await w.tick();
+    const batchCalls = fetchImpl.mock.calls.filter(([url]) => url.endsWith('/score/batch')).length;
+    expect(batchCalls).toBeLessThanOrEqual(2); // only the batches in flight before the first 404 came back
+  });
+
+  it('an unreachable scorer fails the whole batch and backs off', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    const { w, states } = makeWorker({ batchSize: 5, concurrency: 1, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+    fill(w);
+    await w.tick();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(states).toEqual(['down']);
+  });
+});
+
+describe('ScoringWorker batch timeout (v1.2)', () => {
+  it('gives a batch timeoutMs plus a budget per machine', async () => {
+    vi.useFakeTimers();
+    try {
+      const machines = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, name: `P${i + 1}`, available: true, speedFactor: 1, features: ['temperature', 'vibration', 'current', 'rpm'] }));
+      let aborted = -1;
+      const started = Date.now();
+      const fetchImpl = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_, rej) => {
+        init!.signal!.addEventListener('abort', () => {
+          aborted = Date.now() - started;
+          rej(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        });
+      }));
+      const { w } = makeWorker({ batchSize: 10, timeoutMs: 1000, batchTimeoutPerMachineMs: 200, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+      for (const m of machines) for (let s = 0; s < 40; s++) w.push(reading(m.id, s));
+      const tick = w.tick();
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(aborted).toBe(-1);
+      await vi.advanceTimersByTimeAsync(2);
+      await tick;
+      expect(aborted).toBe(3000); // 1000 + 10 x 200
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

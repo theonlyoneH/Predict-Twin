@@ -63,6 +63,7 @@ export function authOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): AuthOp
 /** Which role a request needs. Everything not listed below is admin-only when it changes something. */
 export function requiredRole(method: string, path: string): Role {
   if (/^\/users(\/|$)/.test(path)) return 'admin'; // the user list too
+  if (/^\/system(\/|$)/.test(path)) return 'admin'; // storage and retention
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'viewer';
   if (/^\/alerts\/(\d+\/(ack|resolve)|bulk)/.test(path)) return 'operator';
   if (/^\/machines\/\d+\/(mode|speed|reset|knob)$/.test(path)) return 'operator';
@@ -312,7 +313,7 @@ export class Auth {
         this.failures.delete(ip);
         const token = this.sign(user);
         res.setHeader('Set-Cookie', this.cookie(token, this.opts.sessionHours * 3600));
-        res.json({ enabled: true, user, token });
+        res.json({ enabled: true, user: { ...user, source: this.cache.get(user.name)?.source ?? null }, token });
       })().catch(next);
     });
     r.post('/logout', (_req, res) => {

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { Client as PgClient } from 'pg';
 import cors from 'cors';
 import express from 'express';
 import { LIMITS, thresholdRulesFor, type Rule } from './alerts/rules';
@@ -19,6 +20,8 @@ import { baselineCount, healthyRows, readingsRange } from './readings';
 import { alertsRouter, extendWithAlerts } from './routes/alerts';
 import { configRouter } from './routes/config';
 import { fleetRouter } from './routes/fleet';
+import { systemRouter } from './routes/system';
+import { Retention, retentionSettingsFromEnv, type Sql } from './retention';
 import { extendWithHealth } from './routes/health';
 import { errorHandler, machinesRouter } from './routes/machines';
 import { HealthHistory } from './scoring/history';
@@ -83,6 +86,7 @@ async function main(): Promise<void> {
     windowS: config.scoreWindowS,
     timeoutMs: config.scoreTimeoutMs,
     concurrency: config.scoreConcurrency,
+    batchSize: config.scoreBatch,
     featuresFor: (id) => fleet.featuresFor(id),
     getMachines: () =>
       fleet.allStatuses().map((s) => ({
@@ -180,6 +184,18 @@ async function main(): Promise<void> {
     }
   };
 
+  // ---- data retention (migration 012) ----------------------------------------------------------
+  const sql: Sql = async <T,>(text: string, bind: unknown[] = []) =>
+    (await sequelize.query(text, { bind, type: QueryTypes.SELECT })) as T[];
+  const retention = new Retention(sql, retentionSettingsFromEnv(), async () => {
+    const client = new PgClient({ connectionString: config.databaseUrl });
+    await client.connect();
+    return {
+      sql: async <T,>(text: string, params: unknown[] = []) => (await client.query(text, params)).rows as T[],
+      close: () => client.end(),
+    };
+  });
+
   // ---- HTTP ------------------------------------------------------------------------------------
   const twins = new TwinService();
   const auth = new Auth(authOptionsFromEnv(), new PgUserStore(sequelize));
@@ -212,6 +228,7 @@ async function main(): Promise<void> {
   app.get('/api/config/limits', (_req, res) => res.json(LIMITS));
   app.use('/api', configRouter(fleet));
   app.use('/api/alerts', alertsRouter(alerts));
+  app.use('/api/system', systemRouter(retention));
   app.use(
     '/api/machines',
     machinesRouter(fleet, {
@@ -304,12 +321,19 @@ async function main(): Promise<void> {
     await seedHistory(id);
   }
   worker.start();
+  retention.start();
+  console.log(
+    retention.enabled
+      ? `[retention] keeping ${retention.settings.rawDays || 'all'} days of readings / health scores, ${retention.settings.historyDays || 'all'} days of 10-minute history`
+      : '[retention] off: all data is kept (RETENTION_RAW_DAYS / RETENTION_HISTORY_DAYS)',
+  );
   console.log(`[fleet] ${fleet.allStatuses().map((s) => `${s.name} (${s.connectionKind ?? 'no connection'})`).join(', ')}`);
   console.log(`[scoring] scorer ${config.scorerUrl}, every ${config.scoreIntervalMs} ms, window ${config.scoreWindowS} s`);
 
   const shutdown = async () => {
     console.log('[api] shutting down');
     worker.stop();
+    retention.stop();
     alerts.stop();
     await alerts.flush();
     await ingestor.stop();

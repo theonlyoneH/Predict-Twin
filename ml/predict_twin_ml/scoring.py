@@ -373,6 +373,29 @@ def save_bundle(path: str | Path, bundle: dict) -> None:
     joblib.dump(bundle, path)
 
 
+def model_scores(bundle: dict, dfs: list[pd.DataFrame]) -> list[dict]:
+    """The per-row model outputs for several windows that share one bundle, with ONE Isolation Forest call.
+
+    score_samples costs about 8.5 ms per call plus 0.009 ms per row (200 trees, one Python call per tree), so
+    scoring 200 machines one by one spends most of its time on call overhead. Every row is scored independently,
+    so stacking the windows gives exactly the same numbers. Returns per window {"df", "s", "md"} for score_v2(_pre=).
+    """
+    feats = bundle.get("model_features") or bundle["features"]
+    frames = [_residual_frame(df, bundle["residual"]) if bundle.get("residual") else df for df in dfs]
+    Xs = [_features(f, feats) for f in frames]
+    X = np.vstack(Xs) if len(Xs) > 1 else Xs[0]
+    # v1 scalers were fitted on a DataFrame; give them one so sklearn doesn't warn.
+    Z = bundle["scaler"].transform(pd.DataFrame(X, columns=feats) if hasattr(bundle["scaler"], "feature_names_in_") else X)
+    s = -bundle["iforest"].score_samples(Z)
+    md = _md_parts(bundle, X) if bundle.get("md") is not None else None
+    out, i = [], 0
+    for f, x in zip(frames, Xs):
+        j = i + len(x)
+        out.append({"df": f, "s": s[i:j], "md": None if md is None else tuple(a[i:j] for a in md)})
+        i = j
+    return out
+
+
 def score_v2(
     bundle: dict,
     df: pd.DataFrame,
@@ -380,22 +403,21 @@ def score_v2(
     speed_factor: float | None = None,
     sample_period_s: float = 1.0,
     history: dict | None = None,
+    _pre: dict | None = None,
 ) -> dict:
     """Score consecutive readings of one machine (time-ordered). Works for v1 and v2 bundles.
+
+    `_pre` is this window's entry from model_scores() when several windows were scored together (same result).
 
     Returns per-row arrays: anomaly_score, anomaly_score_smoothed, if_health, early_warning,
     md_score, health_pct, failure_risk, contributions (n x 4) and deviation_sigma (n x 4)
     (md_score/contributions/deviation_sigma are None for v1), plus scalars ttf_wall_s, ttf_real_s (RUL point estimate,
     see rul.py), rul_low_s / rul_high_s (P10 / P90, real time) and rul_model.
     """
-    if bundle.get("residual"):
-        df = _residual_frame(df, bundle["residual"])
-    feats = bundle.get("model_features") or bundle["features"]
+    if _pre is None:
+        _pre = model_scores(bundle, [df])[0]
+    df, s = _pre["df"], _pre["s"]
     win = int(bundle.get("smoothing_s") or SMOOTH_WINDOW)
-    X = _features(df, feats)
-    # v1 scalers were fitted on a DataFrame; give them one so sklearn doesn't warn.
-    Z = bundle["scaler"].transform(df[feats] if hasattr(bundle["scaler"], "feature_names_in_") else X)
-    s = -bundle["iforest"].score_samples(Z)
     s_sm = _rolling_median(s, win)
     if_h = _if_health(s_sm, bundle["if_calib"])
     early = if_h < float(bundle.get("early_warning_health") or 80.0)
@@ -419,7 +441,7 @@ def score_v2(
             "rul_source": None,
         }
 
-    z, Pz, d = _md_parts(bundle, X)
+    z, Pz, d = _pre["md"]
     d_sm = _rolling_median(d, win)
     health = md_health(d_sm, bundle["md_calib"])
     contrib = _rolling_median_2d(np.clip(z * Pz, 0, None), win)

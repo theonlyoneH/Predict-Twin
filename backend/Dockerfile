@@ -7,7 +7,7 @@ RUN npm ci --no-audit --no-fund && npm cache clean --force
 COPY backend/ ./
 COPY db/migrations /app/db/migrations
 ENV NODE_ENV=production PORT=4000 TWIN_DIR=/data/twins
-RUN mkdir -p /data/twins && chown -R node:node /data /app
+RUN mkdir -p /data/twins /app/pki && chown -R node:node /data /app
 USER node
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --retries=12 CMD wget -qO- http://127.0.0.1:4000/api/auth/me >/dev/null || exit 1
