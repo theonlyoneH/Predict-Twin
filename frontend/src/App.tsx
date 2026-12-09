@@ -10,6 +10,7 @@ import { FleetPage } from './pages/FleetPage';
 import { MachineEditor } from './pages/MachineEditor';
 import { MachinePage } from './pages/MachinePage';
 import { MachinesPage } from './pages/MachinesPage';
+import { SystemPage } from './pages/SystemPage';
 import { UsersPage } from './pages/UsersPage';
 
 function Routed() {
@@ -30,6 +31,7 @@ function Routed() {
           <Route path="/alerts" element={<AlertsPage />} />
           <Route path="/users" element={<UsersPage />} />
           <Route path="/account" element={<AccountPage />} />
+          <Route path="/system" element={<SystemPage />} />
           <Route path="*" element={<EmptyState title="Page not found">This page does not exist. Use the menu to go back to the fleet.</EmptyState>} />
         </Routes>
       </Shell>

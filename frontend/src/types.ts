@@ -321,3 +321,52 @@ export interface TwinInfo {
   job: TwinJob | null;
   generators: { meshy: boolean; local: { gpu: string | null; busy: boolean; inputs: string[] } | null };
 }
+
+// ---- storage and data retention (admin, R1 API: GET /api/system/storage, POST /api/system/retention/run) ----
+
+export type RetentionTable = 'readings' | 'health_scores' | 'health_history';
+
+export interface StorageTable {
+  table: string;
+  /** Table + indexes. */
+  bytes: number;
+  /** Postgres estimate. */
+  rowsEstimate: number;
+  oldest: string | null;
+  newest: string | null;
+  /** null = not managed by retention (always kept), 0 = kept forever, N = N days. */
+  keepDays: number | null;
+}
+
+export interface RetentionRun {
+  id: number;
+  startedAt: string;
+  /** null = still running. */
+  finishedAt: string | null;
+  trigger: 'schedule' | 'manual';
+  rawCutoff: string | null;
+  historyCutoff: string | null;
+  deleted: Partial<Record<RetentionTable, number>>;
+  /** A failed run still answers 200 with this set. */
+  error: string | null;
+  requestedBy: string | null;
+}
+
+export interface StorageReport {
+  databaseBytes: number;
+  tables: StorageTable[];
+  retention: {
+    /** false = both settings 0: all data is kept. */
+    enabled: boolean;
+    /** readings + health_scores, 0 = forever. */
+    rawDays: number;
+    /** health_history, 0 = forever. */
+    historyDays: number;
+    /** Scheduled run every … ms; 0 = manual only. */
+    intervalMs: number;
+    batchSize: number;
+    running: boolean;
+    nextRunAt: string | null;
+  };
+  lastRun: RetentionRun | null;
+}

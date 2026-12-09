@@ -1,5 +1,5 @@
 import { UNAUTHORIZED_EVENT } from './auth';
-import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthHistoryPoint, HealthResult, LimitsConfig, LiveReading, MachineConfig, ManagedUser, ModelInfo, Profile, TimelineEvent, TwinInfo, TwinPartSpec, UserRole } from './types';
+import type { Alert, AlertStatus, BrowseNode, Connection, FleetMachine, HealthBucket, HealthHistoryPoint, HealthResult, LimitsConfig, LiveReading, MachineConfig, ManagedUser, ModelInfo, Profile, RetentionRun, StorageReport, TimelineEvent, TwinInfo, TwinPartSpec, UserRole } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
@@ -61,6 +61,8 @@ export const api = {
   updateUser: (id: number, body: { role?: UserRole; password?: string }) =>
     request<ManagedUser>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteUser: (id: number) => request<Record<string, never>>(`/users/${id}`, { method: 'DELETE' }),
+  storage: () => request<StorageReport>('/system/storage'),
+  runRetention: () => request<RetentionRun>('/system/retention/run', { method: 'POST' }),
   changePassword: (current: string, password: string) =>
     request<{ ok: boolean }>('/auth/password', { method: 'POST', body: JSON.stringify({ current, password }) }),
 
