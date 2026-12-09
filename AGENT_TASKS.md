@@ -1,5 +1,9 @@
 # v1.2 task split (9 Dec 2026): about 8 % of the remaining work
 
+> **Outcome (10 Dec 2026):** all of R1-R5 done and merged on `main`; Agent B's three bugs fixed. Rebuilt Docker stack:
+> all four machines have a model (PCB1 / LASER1 included), the backend's OPC UA certificate survives a recreate.
+> Agent A also wrote R5 (docs) at the user's request.
+
 *Sources: "Next tasks" in [PROGRESS.md](PROGRESS.md) and REPORT.md §8–9. The v1.1 split is kept below for history.*
 
 Out of scope for v1.2 (need hardware, accounts or your decision): real run-to-failure data, a real PLC, single

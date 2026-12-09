@@ -3,7 +3,7 @@
 <img src="docs/banner.svg" alt="Predict-Twin: the AI warns months before the machine fails" width="100%"/>
 
 [![CI](https://github.com/theonlyoneH/Predict-Twin/actions/workflows/ci.yml/badge.svg)](https://github.com/theonlyoneH/Predict-Twin/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-v1.1-7c3aed?style=flat-square)
+![version](https://img.shields.io/badge/version-v1.2-7c3aed?style=flat-square)
 ![tests](https://img.shields.io/badge/tests-230%20passing-22c55e?style=flat-square)
 ![smoke](https://img.shields.io/badge/end--to--end-passing-22c55e?style=flat-square)
 ![load](https://img.shields.io/badge/load%20test-200%20machines-0891b2?style=flat-square)
@@ -282,8 +282,8 @@ Test machine **M3 was never seen in training**.
   truth **76 %** of the time (REPORT §5.2).
 * **End-to-end smoke test** (`npm run smoke`, Docker stack over HTTPS, 9 Dec 2026): AI early warning **44 s** after
   degradation starts, first plant-limit alert at 267 s, failure at 302 s: **≈ 134 days** of extra warning at real speed.
-* **Load test** (`scripts/loadtest-results.md`): 200 machines on one laptop, 193.5 health rows/s stored, **7 s median**
-  scoring delay.
+* **Load test** (`scripts/loadtest-results.md`): **400 machines** scored by one scorer process on one laptop,
+  387.8 health rows/s stored, **5.8 s median** scoring delay (batched scoring, v1.2).
 
 > **Honest reading:** smoothed per-sensor 3σ rules are as early as the AI warning on this simulator (every sensor
 > drifts monotonically), but they raise 0.08-0.17 false alarms per hour on healthy data; the AI warning raised none.
@@ -310,10 +310,11 @@ timeline
     v0.8 : Interactive 3D twins : Device emulator with faults : Auto-generated twins : Photo → 3D on GPU
     v1.0 : Login and roles : OPC UA security : RUL with 80 % range : Email + SMS : Docker + CI
     v1.1 : RUL at real speed : Users in the database : HTTPS : OPC UA cert trust : 200-machine load test
+    v1.2 : Data retention : Batched scoring, 400 machines : System page : Browser tests
 ```
 
 <details>
-<summary><b>✅ Full feature checklist (v1.1)</b></summary>
+<summary><b>✅ Full feature checklist (v1.2)</b></summary>
 
 | Item | Status |
 |---|---|
@@ -325,7 +326,7 @@ timeline
 | Alert engine (AI, plant limits, system), acknowledge / resolve / auto-resolve, webhook | ✅ |
 | Fleet page, machine page, digital twin, health chart with alert markers, alerts page, toasts | ✅ |
 | Evaluation report (lead time over 20+ cycles, false alarms per hour, Spearman ρ, AI4I) | ✅ |
-| Tests: 230 unit tests (simulator 10, backend 109, pi-agent 4, frontend 72, Python 35) + end-to-end smoke test (passed, 9 Dec 2026, Docker stack over HTTPS) + load test (200 machines) | ✅ |
+| Tests: 261 unit tests (simulator 10, backend 122, pi-agent 4, frontend 84, Python 41) + Playwright browser suite (installed Edge) + end-to-end smoke test (passed, 9 Dec 2026, Docker stack over HTTPS) + load test (400 machines) | ✅ |
 | **Phase 2B:** UI/UX overhaul (sidebar, back button, tabs, events timeline, CSV, bulk alert actions) | ✅ |
 | **Phase 2B:** add/edit/delete machines from the UI, any sensors, OPC UA / Modbus TCP / ifm IoT Core | ✅ |
 | **Phase 2B:** Raspberry Pi 4B agent + load-aware model | ✅ |
@@ -339,6 +340,9 @@ timeline
 | **v1.1:** remaining useful life at real speed from a 10-minute health history, long-term health chart | ✅ |
 | **v1.1:** users in the database (Users and Account pages), HTTPS for the Docker stack, explicit OPC UA certificate trust | ✅ |
 | **v1.1:** load test: 200 machines scored on one laptop, 7 s median delay (`scripts/loadtest-results.md`) | ✅ |
+| **v1.2:** data retention (off by default) and an admin System page with storage per table | ✅ |
+| **v1.2:** batched scoring: 400 machines on one scorer process, 5.8 s median delay; `SCORER_WORKERS` | ✅ |
+| **v1.2:** browser tests (`frontend/e2e/`, Playwright in the installed Edge) covering the whole demo | ✅ |
 | ONNX scoring in Node | ✗ not planned: see [REPORT.md](REPORT.md) §8 |
 
 </details>
@@ -614,8 +618,8 @@ Restart the scorer to pick up a new model (it also reloads a model file that cha
 * **Below ~10-15 % wear the drift is inside sensor noise;** no detector sees it, and v2 health may dip a few % on noise.
 * **Remaining useful life needs a trend and a long history:** it is blank while a machine is healthy; at real speed it
   needs at least 2 hours of decline in the 10-minute history. Both 80 % ranges were calibrated on synthetic cycles.
-* **Scale and storage:** one scorer process handles about 250 machines; nothing deletes old readings yet (about
-  500 MB per hour at 200 machines).
+* **Scale and storage:** one scorer process handles about 450 machines (more: `SCORER_WORKERS`); data retention
+  is off by default, and the database grows about 1 GB per hour at 400 machines: set `RETENTION_RAW_DAYS`.
 * **Security gaps:** self-signed certificate (browsers warn once), no single sign-on, `npm run dev` runs over plain
   HTTP and auto-trusts OPC UA client certificates for convenience.
 * **Mostly emulated hardware:** only the Pi agent runs on real hardware. No real PLC; the load test ran every part on
@@ -644,7 +648,7 @@ Restart the scorer to pick up a new model (it also reloads a model file that cha
 | [PROGRESS.md](PROGRESS.md) | development log and open tasks |
 | [pi-agent/README.md](pi-agent/README.md) | running the agent on a real Raspberry Pi |
 | [twin-gen/README.md](twin-gen/README.md) | photo / text → 3D on your own GPU |
-| [scripts/loadtest-results.md](scripts/loadtest-results.md) | 200-machine load test |
+| [scripts/loadtest-results.md](scripts/loadtest-results.md) | Load tests: 200 machines (v1.1), 400 machines with batched scoring (v1.2) |
 
 <div align="center">
 <sub>Built with OPC UA, a lot of simulated bearings, and one very warm Raspberry Pi. 🔧</sub>

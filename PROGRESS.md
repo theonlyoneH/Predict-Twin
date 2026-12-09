@@ -1,9 +1,43 @@
 # Predict-Twin: Progress Report
 
-## ▶ Current status: 9 Dec 2026 (v1.1, merged on `main`)
+## ▶ Current status: 10 Dec 2026 (v1.2, merged on `main`)
 
-Built by two agents in parallel (task split and hand-off notes: [AGENT_TASKS.md](AGENT_TASKS.md)), merged on
-8-9 Dec 2026. Results are in [REPORT.md](REPORT.md) §5.2, §5.5, §7 and §8.
+v1.2 was split between two agents again (task list and hand-off notes: [AGENT_TASKS.md](AGENT_TASKS.md)) and merged
+on 10 Dec 2026. Results are in [REPORT.md](REPORT.md) §5.5, §7 and §8.
+
+| Task | What was done | Tested |
+|---|---|---|
+| R1 Data retention | migration 012, batched per-machine deletes of old readings / health scores / 10-minute history under a DB lock, run log; admin API `/api/system/storage`, `/api/system/retention/run`; **off by default** | ✅ unit tests; throw-away DB with 20 days of data; live API (viewer 403, admin run) |
+| R2 Scorer past 250 machines | `POST /score/batch` (one model call per batch, identical numbers), `since`, `SCORE_BATCH`, `SCORER_WORKERS`; batch timeout grows with size | ✅ unit + pytest; load test: **400 pumps scored, 5.8 s median delay** on one scorer process |
+| R3 Browser click-through | Playwright suite `frontend/e2e/` in the installed Edge, the whole demo incl. every twin option; 2 UI bugs fixed | ✅ 4/4 specs on `npm run dev`; Docker stack 4/5 before the models fix |
+| R4 System page | admin page: storage per table, retention settings, last run, "Run cleanup now" | ✅ 10 Vitest tests, built to the R1 contract |
+| Docker / API fixes | shipped models seeded into an old `models` volume; backend OPC UA certificate in a volume; `source` in the login answer | ✅ pytest + auth tests; rebuilt Docker stack (10 Dec): PCB1 / LASER1 model ready, backend certificate unchanged after recreating the container |
+| R5 Docs | CHANGELOG, REPORT, README, this file | ✅ |
+
+Tests: **261 unit tests** (simulator 10, backend 122, Pi agent 4, frontend 84, Python 41) + the Playwright browser
+suite, all type checks and the frontend build pass on `main`.
+
+### Next tasks
+
+- [ ] Run the browser suite once against the rebuilt Docker stack (`E2E_BASE_URL=https://localhost:8443`), now that
+      PCB1 / LASER1 are scored there
+- [ ] Decide on the unused 3.8 GB `model.fp16.ckpt` in the Hugging Face cache
+- [ ] Choose retention for a long-running install (e.g. `RETENTION_RAW_DAYS=7`, `RETENTION_HISTORY_DAYS=730`)
+- [ ] Needs hardware or accounts (REPORT.md §8-9): real run-to-failure data, a real PLC, single sign-on, a real TLS
+      certificate
+
+**Browser click-through** (automated: `npm --prefix frontend run e2e`, see `frontend/e2e/playwright.config.ts`):
+login → fleet → M1 Settings → Demo speed → Start degrading (toast, amber windings, RUL
+range, dashed plant-limit marker) → Alerts → acknowledge → Reset; LASER1 → Get the lens dirty → Clean lens; Add
+machine → Custom → Sign & encrypt → Test connection → sensors → Create → twin step: auto twin, Upload `.glb`, Generate
+with AI (text and photo), Place two parts → Finish; fleet card shows the saved preview; Users page; long-term health
+card; Docker stack at https://localhost:8443.
+
+---
+
+## v1.1 status: 9 Dec 2026
+
+Built by two agents in parallel, merged on 8-9 Dec 2026. Results are in [REPORT.md](REPORT.md) §5.2, §5.5, §7 and §8.
 
 | Task | What was done | Tested |
 |---|---|---|
@@ -17,43 +51,6 @@ Built by two agents in parallel (task split and hand-off notes: [AGENT_TASKS.md]
 | B4 UI for A1 / A2 | long-term health card, "from N days of history", Users page, Account page | ✅ unit tests + checked against the real backend |
 | B5 Docs | CHANGELOG, DEMO.md, REPORT.md, this file | ✅ |
 | README redesign | animated SVGs in `docs/`, badges, 9 Mermaid diagrams, v1.1 security / limitations | ✅ all diagrams parsed with Mermaid 11 |
-
-### Next tasks
-
-*Updated 10 Dec 2026 during v1.2 (task split in [AGENT_TASKS.md](AGENT_TASKS.md)). "Branch" = done but not merged yet.*
-
-**v1.2, in progress**
-
-- [x] Click through the UI in a browser: Playwright suite `frontend/e2e/` in the installed Edge, all of the list
-      below; 2 frontend bugs fixed (branch `feat/v1.2-frontend`)
-- [x] Data retention for readings / health scores, off by default (R1, branch `feat/v1.2-backend`)
-- [x] Admin "System" page: storage per table, retention settings, "Run cleanup now" (R4, branch `feat/v1.2-frontend`)
-- [ ] Check the System page against the real retention API (after the load test)
-- [ ] More than ~250 machines: batch scoring is built (R2, branch); the 200 / 300 / 400-pump load test still has to run
-- [ ] Docs for v1.2: REPORT.md §5.5 / §8.5 / §9, CHANGELOG, this file (R5, after the load test)
-- [ ] Merge `feat/v1.2-backend` and `feat/v1.2-frontend` into `main` (you)
-
-**Found by the browser check: to decide**
-
-- [ ] **Docker: PCB1 and LASER1 are never scored.** The scorer's `models` volume dates from 7 Dec and hides the
-      models trained on 8 Dec, so the LASER1 demo gets no AI warning in the Docker stack (fine with `npm run dev`).
-      Small backend fix (Agent A). Recommended for v1.2.
-- [ ] **Docker: the backend's OPC UA certificate changes on every rebuild,** so "trust the backend" (for Sign /
-      Sign & encrypt connections) has to be redone after each rebuild. Fix: keep the backend's certificate in a volume
-      (Agent A). Only matters for secure connections; the demo uses None.
-- [ ] Minor: the login answer has no `source` field (worked around in the UI; one line in the backend)
-
-**Needs you (not code)**
-
-- [ ] Decide on the unused 3.8 GB `model.fp16.ckpt` in the Hugging Face cache
-- [ ] Real run-to-failure data, a real PLC, single sign-on, a real TLS certificate (listed as limitations in REPORT.md §8)
-
-**Browser click-through** (now automated: `npm --prefix frontend run e2e`, see `frontend/e2e/playwright.config.ts`):
-login → fleet → M1 Settings → Demo speed → Start degrading (toast, amber windings, RUL
-range, dashed plant-limit marker) → Alerts → acknowledge → Reset; LASER1 → Get the lens dirty → Clean lens; Add
-machine → Custom → Sign & encrypt → Test connection → sensors → Create → twin step: auto twin, Upload `.glb`, Generate
-with AI (text and photo), Place two parts → Finish; fleet card shows the saved preview; Users page; long-term health
-card; Docker stack at https://localhost:8443.
 
 ---
 

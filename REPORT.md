@@ -1,6 +1,6 @@
 # Predict-Twin: final report
 
-*Predictive-maintenance digital twin. Status: December 2026, release v1.1.*
+*Predictive-maintenance digital twin. Status: December 2026, release v1.2.*
 
 ## 1. Summary
 
@@ -13,8 +13,9 @@ On the motor-pump test bench the AI early warning fires **≈ 160 days before fa
 the plant's fixed alarm limits fire only **5-16 days** before failure. It raised **no false alarms** in 26 hours of
 healthy data. The whole stack runs from one command (`npm run dev` or `npm run stack` in Docker, served over HTTPS).
 It has login with roles and a user database, encrypted OPC UA with explicit certificate trust, and is covered by
-230 unit tests, an end-to-end test and CI. Version 1.1 adds remaining useful life at real speed (from a
-10-minute health history) and a load test: one laptop scores **200 machines** with a median delay of 7 s.
+261 unit tests, browser tests, an end-to-end test and CI. Version 1.1 added remaining useful life at real speed
+(from a 10-minute health history); version 1.2 adds data retention and batched scoring: one scorer process on one
+laptop scores **400 machines** with a median delay of 6 s.
 
 ## 2. Problem and goal
 
@@ -167,6 +168,26 @@ Windows laptop (16 GB RAM), and measures 3 minutes per step. Full table: `script
   second uvicorn worker, or scoring only the new readings instead of the whole 5-minute window.
 - The database grows about **500 MB per hour** at 200 pumps (1 reading and 1 health row per pump per second).
 
+**v1.2: batched scoring.** Profiling showed the Isolation Forest call costs about 8.5 ms per request plus only
+0.009 ms per row: most of the scorer's time was call overhead, so sending fewer rows alone would not help. The backend
+now sends 25 machines per request (`POST /score/batch`) and the scorer runs one model call for all of them; a test
+checks the numbers are identical to scoring one machine at a time. Same laptop, one scorer process:
+
+| Pumps | Health scores / s | Pumps scored | Scoring delay median / p95 | Scorer CPU |
+|---|---|---|---|---|
+| 200 (v1.1) | 193.5 | 200 / 200 | 7.0 s / 12.9 s | 78 % |
+| 200 | 195.3 | 200 / 200 | **4.9 s / 5.9 s** | **50 %** |
+| 300 | 282.1 | 300 / 300 | 12.8 s / 21.8 s | 86 % |
+| **400** | **387.8** | **400 / 400** | **5.8 s / 7.8 s** | 83 % |
+
+- One scorer process now handles about **450 machines**; beyond that run a second worker (`SCORER_WORKERS=2`).
+- The first batched run scored nothing: 4 batches of 25 queued inside the single scorer process past the 4 s
+  timeout, and the abandoned requests still ran to the end. A timeout that grows with the batch size and 2 batches
+  in flight fixed it. Lesson: a client timeout does not stop the work on the server side.
+- The 300-pump step is noisier than the 400 step: on this laptop the same batch takes 0.15-1.2 s depending on
+  Windows power and core scheduling, measured with the machine otherwise idle. A server would be steadier.
+- Database growth at 400 pumps: about **1 GB per hour**, which is why v1.2 adds data retention (section 7).
+
 ## 6. Digital twin
 
 Every machine gets a 3D twin. There are three ways it can be built:
@@ -183,10 +204,12 @@ Fleet cards show a stored preview image of large models instead of downloading t
 
 ## 7. Engineering
 
-- **Tests:** 195 TypeScript unit tests (simulator, backend, Pi agent, frontend) and 35 Python tests. They
-  cover physics, merging, scoring worker, alert engine, auth and users, OPC UA security and certificate trust,
-  notifications, twin pipeline, scoring v2, RUL and the frontend (login, roles, alerts, wizard, RUL and history
-  cards, Users page). There is also the end-to-end smoke test and the load test.
+- **Tests:** 220 TypeScript unit tests (simulator 10, backend 122, Pi agent 4, frontend 84) and 41 Python tests.
+  They cover physics, merging, scoring worker and batching, alert engine, auth and users, data retention, OPC UA
+  security and certificate trust, notifications, twin pipeline, scoring v2 and batch scoring, RUL, model seeding
+  and the frontend (login, roles, alerts, wizard, RUL and history cards, Users and System pages). On top: a
+  Playwright browser suite (`frontend/e2e/`, installed Edge) that clicks through the whole demo, the end-to-end
+  smoke test and the load test.
 - **CI:** GitHub Actions runs type checks and tests per package, the frontend tests and build, pytest, and the whole
   Docker stack over HTTPS with the smoke test.
 - **Security:**
@@ -201,7 +224,11 @@ Fleet cards show a stored preview image of large models instead of downloading t
     unencrypted and anonymous sessions. Stored OPC UA passwords are never returned by the API. In the Docker stack
     the servers trust a client certificate only after an administrator approves it once (`npm run opcua:trust`).
 - **Deployment:** Dockerfiles for every service, `npm run stack`, healthchecks, and nginx as a same-origin reverse
-  proxy.
+  proxy. The scorer copies the models shipped in its image into the models volume at start, and the backend keeps
+  its OPC UA client certificate in a volume, so a rebuild changes neither.
+- **Data retention (v1.2):** old per-second readings and health scores are deleted in small batches per machine,
+  the 10-minute health history is kept longer, alerts and events are never deleted. Off by default; admins see
+  storage per table and can start a cleanup on the System page.
 
 ## 8. Limitations
 
@@ -217,8 +244,10 @@ Fleet cards show a stored preview image of large models instead of downloading t
 4. **Hardware is mostly emulated.** The Pi agent runs on a real Pi, but the pump, PCB, laser sensor and ifm masters are
    simulated. No real PLC was connected. The load test ran every part on one laptop.
 5. **Scale and storage:**
-   - One scorer process handles about 250 machines; more need more scorer workers.
-   - Nothing deletes old readings or health scores yet: about 500 MB per hour at 200 machines.
+   - One scorer process handles about 450 machines (batched scoring, v1.2); more need more scorer workers.
+     Load tests ran every part on one laptop, whose speed varies with Windows power management.
+   - Data retention exists but is off by default (about 1 GB per hour at 400 machines): set
+     `RETENTION_RAW_DAYS` on any long-running installation.
 6. **Security gaps:**
    - The self-signed certificate makes browsers warn once; use a real certificate for a plant network.
    - No single sign-on; outside the Docker stack, local development (`npm run dev`) runs over plain HTTP.
@@ -237,8 +266,8 @@ Fleet cards show a stored preview image of large models instead of downloading t
 
 - Collect real run-to-failure data (e.g. a bearing test rig) to calibrate graded health and both RUL ranges.
 - Connect a real PLC (OPC UA).
-- Data retention: keep per-second data for days, the 10-minute history for years.
-- Score only new readings and run several scorer workers, for more than ~250 machines.
+- Turn data retention on by default once a plant agrees how long raw data must be kept.
+- Load-test several scorer workers and a separate database server, for more than ~450 machines.
 - Single sign-on, and a real certificate in front of the stack.
 
 ## 10. How to reproduce

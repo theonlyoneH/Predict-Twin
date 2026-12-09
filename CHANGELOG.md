@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.2 (10 Dec 2026)
+
+### Added
+- **Data retention** (migration 012): the backend deletes per-second readings and health scores older than
+  `RETENTION_RAW_DAYS` and the 10-minute health history older than `RETENTION_HISTORY_DAYS`, in small batches per
+  machine under a database lock; alerts and machine events are never deleted. **Off by default** (keeps everything).
+  Admin API `GET /api/system/storage`, `POST /api/system/retention/run`; every run is logged (`retention_runs`).
+- **System page** for admins (`/system`): database size, size / rows / oldest and newest data per table, retention
+  settings, last cleanup, "Run cleanup now".
+- **Batched scoring:** `POST /score/batch` scores many machines with one Isolation Forest call per model (same numbers
+  as `/score`); optional `since` returns only new results. The backend sends `SCORE_BATCH` machines per request
+  (default 25); `SCORER_WORKERS` sets the scorer's worker processes in the Docker stack.
+- **Browser tests:** Playwright suite `frontend/e2e/` (`npm --prefix frontend run e2e`) in the installed Edge / Chrome:
+  M1 degrade → alerts → reset, LASER1 dirty lens, add a machine with Sign & encrypt and every twin option (upload,
+  text → 3D, photo → 3D, placed parts), Users / Account pages, long-term health. Runs against `npm run dev` or the
+  Docker stack.
+
+### Fixed
+- **Docker: PCB1 and LASER1 were never scored:** an old `models` volume hid models added to the image later. The
+  scorer now copies its shipped models into the volume at start when missing or newer (`ml/service/seed_models.py`).
+- **Docker: the backend's OPC UA client certificate changed on every rebuild,** so the one-time trust for secure
+  connections had to be repeated. It is now kept in the `pki-backend` volume (`OPCUA_PKI_DIR`).
+- Machine page showed "OPC UA offline" when opened from the fleet (the last status per machine is now kept).
+- App users had no "Password" link right after login; the login answer now includes `user.source`.
+- A first batched load test scored nothing: 4 batches queued past a 4 s timeout inside the one scorer process. A
+  batch's timeout now grows with its size and 2 batches are in flight by default.
+
+### Changed
+- **Load test, 200-400 pumps** (`scripts/loadtest-results.md`): one scorer process scores **400 pumps** with a 5.8 s
+  median delay (v1.1: about 250 at 7 s); at 200 pumps the scorer needs 50 % of a core instead of 78 %.
+
 ## v1.1 (9 Dec 2026)
 
 ### Added
