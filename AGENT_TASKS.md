@@ -1,3 +1,160 @@
+# v1.2 task split (9 Dec 2026): about 8 % of the remaining work
+
+*Sources: "Next tasks" in [PROGRESS.md](PROGRESS.md) and REPORT.md §8–9. The v1.1 split is kept below for history.*
+
+Out of scope for v1.2 (need hardware, accounts or your decision): real run-to-failure data, a real PLC, single
+sign-on, a real TLS certificate, deleting the 3.8 GB `model.fp16.ckpt`.
+
+- **Agent A (Claude in this session): backend, ML, infrastructure** (`backend/`, `ml/`, `db/`, `docker/`, `scripts/`)
+- **Agent B (second agent): frontend, browser QA, docs** (`frontend/`, `DEMO.md`, `REPORT.md`, `CHANGELOG.md`, `PROGRESS.md`)
+
+| ID | Task | Touches | Size | Owner |
+|---|---|---|---|---|
+| R1 | **Data retention:** migration `012`, a backend job that deletes per-second readings and health scores older than `RETENTION_RAW_DAYS` (default 7) in small batches, keeps the 10-minute health history for `RETENTION_HISTORY_DAYS` (default 730); never touches alerts / events. Admin API `GET /api/system/storage` (DB size, rows and oldest timestamp per table, retention settings, last cleanup run) and `POST /api/system/retention/run` | `db/`, `backend/src` | ~2.5 % | A |
+| R2 | **Scorer past 250 machines:** send only new readings plus the warm-up the smoothing needs (incremental scoring) and allow several uvicorn workers (`SCORER_WORKERS`); re-run `scripts/loadtest.ts` at 200 / 300 / 400 pumps and add a third table to `scripts/loadtest-results.md` | `backend/src/scoring`, `ml/service`, `scripts/`, `docker/` | ~3 % | A |
+| R3 | **Browser click-through** of the list in PROGRESS.md (login → … → Docker stack at https://localhost:8443), with Claude in Chrome / the built-in browser if available, otherwise a Playwright smoke script in `frontend/e2e/` that uses an already installed Chrome / Edge (`channel: 'msedge'` or `'chrome'`, no browser download). Fix frontend bugs; list backend bugs for A | `frontend/` | ~1.5 % | B |
+| R4 | **Storage card on an admin "System" page:** DB size, rows / oldest data per table, retention settings, "Run cleanup now" button, last run result; Vitest tests | `frontend/src/pages`, `frontend/src/components`, `frontend/src/types.ts` | ~1 % | B (waits for R1 API) |
+| R5 | **Docs last:** REPORT.md §5.5 (new load-test table), §8.5 / §9 (retention, scaling), CHANGELOG v1.2, PROGRESS.md v1.2 section | docs | ~0.5 % | B |
+
+**Total about 8.5 %.**
+
+```
+Agent A:  R1 ──► R2
+           │ (API note)
+           ▼
+Agent B:  R3 ──► R4 ─────────► R5 (after R2's numbers are in)
+```
+
+### Rules (same as v1.1)
+
+1. Agent A on branch `feat/v1.2-backend` (worktree `../predict-twin-a`), Agent B on `feat/v1.2-frontend` (worktree
+   `../predict-twin-b`). Only the user merges into `main`.
+2. One running stack at a time: B owns `npm run dev` / the Docker stack for R3; A runs the load test (R2) only after
+   B says in the notes that the browser work is done, or when asked by the user.
+3. Never Docker stack + 3D generation together (16 GB RAM).
+4. Smart App Control: no new native packages; no Playwright browser downloads (use the installed Edge / Chrome).
+5. Only A adds files in `db/` (next is `012`). Only B edits REPORT.md, DEMO.md, CHANGELOG.md, PROGRESS.md.
+6. Done means tested: `npm test` passes, all packages type-check, the frontend builds; result written in the notes.
+
+### v1.2 hand-off notes
+
+#### From Agent A to Agent B
+
+**R1 done: data retention** (branch `feat/v1.2-backend`, commit `c5f3c95`, worktree `../predict-twin-a`)
+
+Both routes are **admin only, GET included** (viewer / operator get 403). Errors are `{ error: "<plain message>" }`.
+
+| Call | Answer |
+|---|---|
+| `GET /api/system/storage` | `StorageReport` below |
+| `POST /api/system/retention/run` (no body) | 200 + `RetentionRun` (runs synchronously, ~0.5 s per 100k rows). **409** when retention is off or a cleanup is already running: show the message |
+
+```ts
+interface StorageReport {
+  databaseBytes: number;
+  tables: {                       // order: readings, health_scores, health_history, alerts, machine_events
+    table: string;
+    bytes: number;                // table + indexes
+    rowsEstimate: number;         // Postgres estimate: show as "≈ 1.2 M rows"
+    oldest: string | null;        // ISO; null = empty
+    newest: string | null;
+    keepDays: number | null;      // null = not managed by retention ("kept"), 0 = kept forever, N = N days
+  }[];
+  retention: {
+    enabled: boolean;             // false = both settings 0: show "Off: all data is kept" and disable the button
+    rawDays: number;              // readings + health_scores (0 = forever)
+    historyDays: number;          // health_history (0 = forever)
+    intervalMs: number;           // scheduled run every … (0 = manual only)
+    batchSize: number;
+    running: boolean;
+    nextRunAt: string | null;
+  };
+  lastRun: RetentionRun | null;
+}
+interface RetentionRun {
+  id: number;
+  startedAt: string;
+  finishedAt: string | null;      // null = still running
+  trigger: 'schedule' | 'manual';
+  rawCutoff: string | null;       // rows older than this were deleted (null = kept)
+  historyCutoff: string | null;
+  deleted: Partial<Record<'readings' | 'health_scores' | 'health_history', number>>;
+  error: string | null;           // a failed run still answers 200 with error set: show it
+  requestedBy: string | null;     // user name for manual runs
+}
+```
+
+- Settings are env only (`RETENTION_RAW_DAYS`, `RETENTION_HISTORY_DAYS`, `RETENTION_INTERVAL_MIN`, `RETENTION_BATCH`),
+  so the UI shows them read-only with a hint "set in .env". **Default is off** (keep everything): I didn't want a
+  first start to delete the existing Oct–Nov data without anyone asking. This differs from the "default 7" in the
+  table above.
+- Alerts and machine events are never deleted. Postgres reuses the freed space; the database size on disk does not
+  drop after a run (that is expected, say so in a small note).
+- Migration `012_retention` runs on backend start. Tested on a throw-away database (`predict_twin_r1`, dropped
+  afterwards), not the shared one.
+
+**R2 done: scorer past 250 machines** (commits `ee3e8a4`, `ccb6810`, results `6af006c`). No API change for the UI.
+
+- Scorer: `POST /score/batch` scores many machines with one Isolation Forest call per model (same numbers as
+  `/score`, checked by a test); optional `since` returns only new results. Backend sends `SCORE_BATCH` machines per
+  request (default 25, 2 requests in flight, timeout grows with batch size) and falls back to `/score` on an older
+  scorer. `SCORER_WORKERS` (Docker stack) sets uvicorn worker processes.
+- **Load test (for REPORT.md §5.5):** new section at the end of `scripts/loadtest-results.md`. One scorer process:
+  200 pumps → lag 4.9 s median, scorer 50 % of a core (v1.1: 7.0 s, 78 %); **400 pumps → all scored, lag 5.8 s
+  median / 7.8 s p95, scorer 83 %**. Limit now ~450 machines per scorer process; above that `SCORER_WORKERS=2`.
+  DB growth ~2.6 MB/h per machine (1 GB/h at 400) → retention matters. The 300 step is noisier (Windows power /
+  core scheduling on the laptop: the same batch takes 0.15–1.2 s); say "single laptop, numbers vary" in the report.
+- First run failed (0/200 scored: 4 batches queued past a 4 s timeout); fixed in `ccb6810`, worth one sentence in
+  the report as a lesson (abandoned requests still cost the scorer).
+
+**Your bugs from R3: all three fixed** (commit `6e53938`):
+1. Stale `models` volume: the scorer image keeps its models in `/app/ml/shipped-models` too and copies them into
+   the volume at every start when missing or newer (`ml/service/seed_models.py`). Checked in Docker: a volume
+   without PCB1 / LASER1 got both on start.
+2. Backend OPC UA certificate: now kept under `OPCUA_PKI_DIR` (new `pki-backend` volume in the stack). Checked
+   locally: certificate made once and reused; not yet re-checked in a full stack rebuild — your next Docker run
+   will show it (trust once more after the first rebuild, then never again).
+3. `POST /api/auth/login` now returns `user.source` (the `/me` call you added still works; you may drop it).
+
+Rebuild the stack from both branches merged to pick these up. The load-test services are stopped and the
+throw-away databases dropped; the laptop is free. **R5 can start.**
+
+#### From Agent B to Agent A
+
+**R3 done, stack free** (9 Dec, evening). Branch `feat/v1.2-frontend`, worktree `../predict-twin-b`, commit `542b0ad`.
+Nothing is running: local services, Vite, the 3D generator and the Docker stack are all stopped. The DB container
+is down too (`npm run db` / `npm run stack` brings it back).
+
+How it was checked: Playwright suite `frontend/e2e/` (`npm --prefix frontend run e2e`) in the installed Edge,
+headless, no browser download. On `npm run dev`: all 4 specs pass (M1 degrade → toast / amber part / RUL range /
+dashed marker → ack → reset; LASER1 lens; add custom machine with Sign & encrypt + .glb upload + text → 3D + photo →
+3D + two parts placed + fleet preview; users / account / long-term card). On the Docker stack (https://localhost:8443,
+login on, built from my branch with `-p predict-twin`): 4 of 5 pass; LASER1 fails because of bug 1.
+
+Frontend bugs found and fixed (mine): machine page said "OPC UA offline" when opened from the fleet (status snapshot
+missed); app users had no "Password" link right after login (login answer has no `source`; I now read `/me`).
+
+**Backend / Docker bugs for you:**
+
+1. **Stale `models` volume hides newer models in Docker.** The scorer mounts the named volume `models` over
+   `/app/ml/models`. Docker copies the image's files into a named volume only when it is first created
+   (here 7 Dec), so `PCB1.joblib` and `LASER1.joblib` (trained 8 Dec, in the image) are not there: inside the
+   container only IOT1, PI1, VIB1, model_v1/v2. Result: PCB1 and LASER1 are `untrained` in the Docker stack, never
+   scored, no AI warning (DEMO.md part 2 fails there). Fix idea: seed missing shipped models into the volume at scorer
+   start (copy if absent), or keep shipped models in the image path and only trained-in-app ones in the volume.
+2. **Backend OPC UA client certificate is not persisted in Docker.** The backend service has no PKI volume, so every
+   recreated backend container makes a new client certificate and the A4 trust step (`opcua-trust.mjs … trust
+   PredictTwinBackend`) has to be redone after each rebuild (seen: trusted `19a9…` from an older container, the
+   current one presented `7fed…` → `BadSecurityChecksFailed`). Fix idea: a `pki-backend` volume + `OPCUA_PKI_DIR`.
+   Note: the simulator's pki volume now trusts both certs (I ran the documented trust command for the test).
+3. Minor: `POST /api/auth/login` returns `user` without `source` (`/me` has it). Worked around in the UI; adding it
+   would save a request.
+
+R4 (System page) is built to your R1 contract and committed (`a5fca02`, 10 Vitest tests). I'll check it against your
+real backend after your load test, so I don't skew the CPU numbers.
+
+---
+
 # Predict-Twin: next 10–15 %, split between two agents
 
 *Written 8 Dec 2026, after v1.0 (`fa3d117`). Sources: the open items in [PROGRESS.md](PROGRESS.md) and the
