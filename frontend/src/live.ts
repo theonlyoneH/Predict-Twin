@@ -3,7 +3,7 @@
  * machineId themselves. Reconnects with exponential backoff (max 10 s) and
  * tells subscribers on every (re)open so they can backfill over REST.
  */
-import type { WsMessage } from './types';
+import type { MachineStatus, WsMessage } from './types';
 
 type MessageFn = (msg: WsMessage) => void;
 type OpenFn = (open: boolean) => void;
@@ -14,6 +14,11 @@ let ws: WebSocket | null = null;
 let open = false;
 let retry = 0;
 let timer: number | undefined;
+/**
+ * Newest status per machine. The backend sends every status once when the socket opens and afterwards only on a
+ * change, so a page that mounts later (e.g. fleet → machine) starts from here instead of "offline".
+ */
+const statuses = new Map<number, MachineStatus>();
 
 function wsUrl(): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
@@ -38,6 +43,7 @@ function connect() {
     } catch {
       return;
     }
+    if (msg.type === 'status') statuses.set(msg.machineId, msg.data);
     for (const fn of messageSubs) fn(msg);
   };
   ws.onclose = () => {
@@ -54,6 +60,11 @@ function connect() {
 
 function ensure() {
   if (!ws && timer === undefined) connect();
+}
+
+/** Last status received for a machine, or null if none yet. */
+export function lastStatus(machineId: number): MachineStatus | null {
+  return statuses.get(machineId) ?? null;
 }
 
 export function isOpen(): boolean {

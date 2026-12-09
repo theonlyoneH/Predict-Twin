@@ -9,7 +9,7 @@ import type { ManagedUser } from '../types';
 import { AccountPage } from './AccountPage';
 import { UsersPage } from './UsersPage';
 
-vi.mock('../live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined }));
+vi.mock('../live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined, lastStatus: () => null }));
 
 const u = (id: number, name: string, role: ManagedUser['role'], source: ManagedUser['source'] = 'db'): ManagedUser => ({
   id,

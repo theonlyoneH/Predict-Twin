@@ -7,7 +7,7 @@ import { bodyRole } from './auth';
 import { AlertsTable } from './components/Alerts';
 import { alert } from './test/fixtures';
 
-vi.mock('./live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined }));
+vi.mock('./live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined, lastStatus: () => null }));
 
 /** Only the role rule of styles.css: jsdom applies it to getComputedStyle, so toBeVisible() reflects it. */
 function roleCss(): string {

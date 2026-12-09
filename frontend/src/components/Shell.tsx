@@ -6,7 +6,7 @@ import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
 import { applyTheme, effectiveTheme } from '../util';
-import { IconBack, IconBell, IconChevronDown, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
+import { IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
 /** Status dot for a machine: band colour + shape-free label carried by aria/title. */
@@ -101,6 +101,10 @@ function Sidebar() {
         <NavLink to="/users" className="side-link admin-only">
           <IconUsers />
           <span className="side-label">Users</span>
+        </NavLink>
+        <NavLink to="/system" className="side-link admin-only">
+          <IconDatabase />
+          <span className="side-label">System</span>
         </NavLink>
         <div className="side-section side-label">Machines</div>
         {machines?.map((m) => (

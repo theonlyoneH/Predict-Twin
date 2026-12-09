@@ -7,7 +7,7 @@ import { customProfile, machineConfig, opcConnection, pumpProfile } from '../tes
 import type { MachineConfig } from '../types';
 import { MachineEditor } from './MachineEditor';
 
-vi.mock('../live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined }));
+vi.mock('../live', () => ({ subscribe: () => () => undefined, onOpenChange: () => () => undefined, lastStatus: () => null }));
 const fleet = vi.hoisted(() => ({ reload: vi.fn() }));
 vi.mock('../hooks/useData', async (orig) => ({
   ...(await orig<typeof import('../hooks/useData')>()),
