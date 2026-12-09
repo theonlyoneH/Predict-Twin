@@ -61,6 +61,8 @@ export interface WorkerOptions {
    * call for many machines; a scorer without /score/batch (404) is used machine by machine.
    */
   batchSize?: number;
+  /** Extra timeout per machine in a batch (default 300 ms): a batch of 25 waits timeoutMs + 7.5 s. */
+  batchTimeoutPerMachineMs?: number;
   getMachines: () => ScoreMachine[];
   store: (rows: HealthResult[]) => Promise<void>;
   onHealth: (latest: HealthResult) => void;
@@ -252,7 +254,7 @@ export class ScoringWorker {
     const reqs = ms.map((m) => this.request(m));
     let res: Response;
     try {
-      res = await this.post('/score/batch', { items: reqs.map((r) => r.body) });
+      res = await this.post('/score/batch', { items: reqs.map((r) => r.body) }, ms.length);
     } catch (err) {
       const e = new ScorerUnreachableError(`batch of ${ms.length}: ${(err as Error).message}`);
       return ms.map(() => ({ status: 'rejected', reason: e }));
@@ -345,10 +347,15 @@ export class ScoringWorker {
     return { body, epoch: this.epoch.get(m.id) ?? 0 };
   }
 
-  /** POST JSON with the request timeout; network errors and timeouts become ScorerUnreachableError. */
-  private async post(path: string, body: unknown): Promise<Response> {
+  /**
+   * POST JSON with the request timeout; network errors and timeouts become ScorerUnreachableError. A request the
+   * backend gives up on still runs to the end inside the scorer, so a timeout that is too short wastes the work and
+   * makes the next pass slower too: batches get timeoutMs plus batchTimeoutPerMachineMs per machine.
+   */
+  private async post(path: string, body: unknown, machines = 1): Promise<Response> {
     const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), this.opts.timeoutMs);
+    const extra = machines > 1 ? machines * (this.opts.batchTimeoutPerMachineMs ?? 300) : 0;
+    const t = setTimeout(() => ctrl.abort(), this.opts.timeoutMs + extra);
     try {
       return await this.fetchImpl(`${this.opts.scorerUrl}${path}`, {
         method: 'POST',

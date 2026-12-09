@@ -371,3 +371,30 @@ describe('ScoringWorker batches (v1.2)', () => {
     expect(states).toEqual(['down']);
   });
 });
+
+describe('ScoringWorker batch timeout (v1.2)', () => {
+  it('gives a batch timeoutMs plus a budget per machine', async () => {
+    vi.useFakeTimers();
+    try {
+      const machines = Array.from({ length: 10 }, (_, i) => ({ id: i + 1, name: `P${i + 1}`, available: true, speedFactor: 1, features: ['temperature', 'vibration', 'current', 'rpm'] }));
+      let aborted = -1;
+      const started = Date.now();
+      const fetchImpl = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_, rej) => {
+        init!.signal!.addEventListener('abort', () => {
+          aborted = Date.now() - started;
+          rej(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+        });
+      }));
+      const { w } = makeWorker({ batchSize: 10, timeoutMs: 1000, batchTimeoutPerMachineMs: 200, getMachines: () => machines, fetchImpl: fetchImpl as unknown as typeof fetch });
+      for (const m of machines) for (let s = 0; s < 40; s++) w.push(reading(m.id, s));
+      const tick = w.tick();
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(aborted).toBe(-1);
+      await vi.advanceTimersByTimeAsync(2);
+      await tick;
+      expect(aborted).toBe(3000); // 1000 + 10 x 200
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
