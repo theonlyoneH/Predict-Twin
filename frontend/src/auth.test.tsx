@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { AuthGate, UNAUTHORIZED_EVENT, UserChip, useAuth, type Role } from './auth';
 import { mockFetch, reply } from './test/fetchMock';
@@ -59,6 +60,32 @@ describe('login flow', () => {
     const login = calls.find((c) => c.path === '/api/auth/login');
     expect(login?.method).toBe('POST');
     expect(login?.body).toEqual({ username: 'olga', password: 's3cret' });
+  });
+
+  it('after signing in, takes the account source from /me so app users get the Password link', async () => {
+    // Regression (R3 browser click-through): the login answer has no `source`, so a database user saw no
+    // "Password" link until the page was reloaded.
+    let signedIn = false;
+    mockFetch({
+      'GET /api/auth/me': () => ({ enabled: true, user: signedIn ? { name: 'olga', role: 'operator', source: 'db' } : null }),
+      'POST /api/auth/login': () => {
+        signedIn = true;
+        return { user: { name: 'olga', role: 'operator' } };
+      },
+    });
+    render(
+      <MemoryRouter>
+        <AuthGate>
+          <Probe />
+        </AuthGate>
+      </MemoryRouter>,
+    );
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText('User name'), 'olga');
+    await user.type(screen.getByLabelText('Password'), 's3cret-pass');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('link', { name: 'Password' })).toBeInTheDocument();
+    expect(screen.getByTestId('who')).toHaveTextContent('olga:operator');
   });
 
   it('shows the server error for a wrong password and stays on the form', async () => {

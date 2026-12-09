@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { onOpenChange, subscribe } from '../live';
+import { lastStatus, onOpenChange, subscribe } from '../live';
 import type { LiveReading, MachineStatus } from '../types';
 
 const MAX_POINTS = 300;
@@ -30,12 +30,12 @@ export function useSocketOpen(): boolean {
  */
 export function useWebSocket(machineId: number) {
   const [readings, setReadings] = useState<LiveReading[]>([]);
-  const [status, setStatus] = useState<MachineStatus | null>(null);
+  const [status, setStatus] = useState<MachineStatus | null>(() => lastStatus(machineId));
   const socketOpen = useSocketOpen();
 
   useEffect(() => {
     setReadings([]);
-    setStatus(null);
+    setStatus(lastStatus(machineId));
     let disposed = false;
     const unsubMsg = subscribe((msg) => {
       if (msg.machineId !== machineId) return;

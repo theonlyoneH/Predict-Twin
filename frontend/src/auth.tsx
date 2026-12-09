@@ -109,7 +109,11 @@ function LoginForm({ onDone }: { onDone: (u: AuthUser) => void }) {
       });
       const b = (await r.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
       if (!r.ok || !b.user) throw new Error(b.error ?? `login failed (${r.status})`);
-      onDone(b.user);
+      // The login answer has no `source`; /me has it (decides whether "Change password" is offered).
+      const me = await fetch('/api/auth/me')
+        .then((x) => x.json() as Promise<{ user: AuthUser | null }>)
+        .catch(() => null);
+      onDone(me?.user?.name === b.user.name ? me.user : b.user);
     } catch (err) {
       setError((err as Error).message);
     } finally {
