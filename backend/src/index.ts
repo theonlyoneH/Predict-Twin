@@ -21,6 +21,7 @@ import { alertsRouter, extendWithAlerts } from './routes/alerts';
 import { configRouter } from './routes/config';
 import { fleetRouter } from './routes/fleet';
 import { systemRouter } from './routes/system';
+import { piLabRouter } from './routes/piLab';
 import { Retention, retentionSettingsFromEnv, type Sql } from './retention';
 import { extendWithHealth } from './routes/health';
 import { errorHandler, machinesRouter } from './routes/machines';
@@ -229,6 +230,7 @@ async function main(): Promise<void> {
   app.use('/api', configRouter(fleet));
   app.use('/api/alerts', alertsRouter(alerts));
   app.use('/api/system', systemRouter(retention));
+  app.use('/api/pi-lab', piLabRouter());
   app.use(
     '/api/machines',
     machinesRouter(fleet, {
