@@ -31,6 +31,8 @@ interface Proc { pid: number; user: string; cpu: number; mem: number; cmd: strin
 interface PiState {
   host?: string;
   board?: string | null;
+  /** Where the publisher took each field from (sent by the publisher itself). */
+  sources?: Record<string, string>;
   cpu_temp?: number | null;
   cpu_load?: number | null;
   cpu_freq?: number | null;
@@ -155,6 +157,47 @@ function Mini({ title, data, dataKey, unit, color, domain, refs = [], area = fal
           </ResponsiveContainer>
         )}
       </div>
+    </div>
+  );
+}
+
+const FIELD_TEXT: Record<string, string> = {
+  cpu_temp: 'temperature',
+  cpu_load: 'load',
+  cpu_freq: 'clock',
+  mem_used: 'memory',
+  disk_used: 'disk',
+  core_volts: 'core voltage',
+  flags: 'firmware flags',
+  uptime: 'uptime',
+  ifaces: 'interfaces',
+  usb: 'USB',
+  procs: 'processes',
+};
+
+/** "Source: MQTT <topic> · temperature: /sys/…" for the fields a section shows. */
+function Src({ view, fields }: { view: View | null; fields: string[] }) {
+  if (!view) return null;
+  const stateTopic = view.seen.find((s) => s.role === 'state')?.topic ?? null;
+  const parts = fields.map((f) => {
+    const own = view.seen.find((s) => s.role === f); // a number topic for this field wins over the state JSON
+    const topic = own?.topic ?? stateTopic;
+    const from = own ? 'number topic' : view.state?.sources?.[f] ?? null;
+    return { f, topic, from };
+  });
+  const topics = [...new Set(parts.map((p) => p.topic).filter(Boolean))];
+  return (
+    <div className="muted small" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+      <strong>Source:</strong> {topics.length ? <>MQTT {topics.map((t, i) => <code key={t}>{i ? ', ' : ''}{t}</code>)}</> : 'no messages yet'}
+      {parts.some((p) => p.from) && (
+        <>
+          {' '}·{' '}
+          {parts
+            .filter((p) => p.from)
+            .map((p) => `${FIELD_TEXT[p.f] ?? p.f}: ${p.from}`)
+            .join(' · ')}
+        </>
+      )}
     </div>
   );
 }
@@ -339,6 +382,9 @@ function ScorePanel({ samples, own }: { samples: Sample[]; own: View['model'] })
             The last {Math.min(samples.length, 600)} MQTT samples, scored every 5 s by the {modelName} model.{' '}
             {own ? 'Trained on this Pi as it runs (no fan), so “normal” means this Pi.' : `${modelName} was trained on another Pi; train this Pi's own model below for a fair score.`}
           </div>
+          <div className="muted small" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+            <strong>Source:</strong> MQTT samples (1 per second) → backend <code>/api/pi-lab/score</code> → Python scorer <code>/score</code>, model <code>{modelName}</code>
+          </div>
         </>
       )}
     </Section>
@@ -502,6 +548,9 @@ export function PiLabPage() {
               <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: hasFan, noFan: !hasFan }} />
             </Suspense>
           </div>
+          <div style={{ marginTop: 10 }}>
+            <Src view={view} fields={['cpu_temp', 'cpu_load', 'cpu_freq']} />
+          </div>
         </div>
 
         <Section title="CPU">
@@ -514,6 +563,7 @@ export function PiLabPage() {
           <Mini title="CPU load" data={series} dataKey="load" unit="%" color="var(--series-4)" domain={[0, 100]} digits={0} area />
           <Mini title="CPU clock" data={series} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 2000]} digits={0} />
           <div className="muted small">Last {series.length} s · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, the firmware caps the clock at 80 °C</div>
+          <Src view={view} fields={['cpu_temp', 'cpu_load', 'cpu_freq']} />
         </Section>
       </div>
 
@@ -532,6 +582,9 @@ export function PiLabPage() {
           <Tile k="Core voltage" v={fmt(st.core_volts, 3, 'V')} />
           <Tile k="Uptime" v={st.uptime != null ? `${Math.floor(st.uptime / 3600)} h ${Math.floor((st.uptime % 3600) / 60)} min` : '—'} />
           <Tile k="Firmware flags" v={flags.length ? flags.join(', ') : 'none'} color={flags.length ? 'var(--critical)' : 'var(--good)'} />
+          <div style={{ gridColumn: '1 / -1' }}>
+            <Src view={view} fields={['mem_used', 'disk_used', 'core_volts', 'flags', 'uptime']} />
+          </div>
         </div>
       )}
 
@@ -555,6 +608,7 @@ export function PiLabPage() {
               </tbody>
             </table>
           )}
+          <Src view={view} fields={['ifaces']} />
         </Section>
 
         <Section title="USB devices" tag={st?.usb ? <Pill>{st.usb.filter((u) => !u.hub).length} connected</Pill> : undefined}>
@@ -577,6 +631,7 @@ export function PiLabPage() {
               </tbody>
             </table>
           )}
+          <Src view={view} fields={['usb']} />
         </Section>
       </div>
 
@@ -607,6 +662,7 @@ export function PiLabPage() {
               </tbody>
             </table>
           )}
+          <Src view={view} fields={['procs']} />
         </Section>
       </div>
 

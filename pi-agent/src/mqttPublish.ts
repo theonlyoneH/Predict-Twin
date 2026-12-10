@@ -134,6 +134,21 @@ function procs(): Promise<Proc[]> {
   });
 }
 
+/** Where each field comes from on the Pi (shown on the page next to the data). */
+const SOURCES: Record<string, string> = {
+  cpu_temp: '/sys/class/thermal/thermal_zone0/temp',
+  cpu_load: '/proc/stat (all cores)',
+  cpu_freq: '/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq',
+  mem_used: '/proc/meminfo',
+  disk_used: 'statfs /',
+  core_volts: 'vcgencmd measure_volts core',
+  flags: 'vcgencmd get_throttled',
+  uptime: '/proc/uptime',
+  ifaces: '/sys/class/net, /proc/net/wireless',
+  usb: '/sys/bus/usb/devices',
+  procs: 'ps -eo pid,user,pcpu,pmem,args --sort=-pcpu',
+};
+
 async function main(): Promise<void> {
   const pi = new RealPi();
   const client = mqtt.connect(URL_, {
@@ -169,6 +184,7 @@ async function main(): Promise<void> {
       freq_capped: m.freqCapped,
       throttled: m.throttled,
       soft_temp_limit: m.softTempLimit,
+      sources: SOURCES,
       ifaces: ifaces(),
       usb: usb(),
       procs: top,
