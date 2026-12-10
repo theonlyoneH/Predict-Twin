@@ -7,9 +7,11 @@
     "start": "tsx src/agent.ts",
     "simulate": "tsx src/agent.ts --simulate --port 4842",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "mqtt": "tsx src/mqttPublish.ts"
   },
   "dependencies": {
+    "mqtt": "^5.17.0",
     "node-opcua": "^2.150.0",
     "tsx": "^4.19.2"
   },

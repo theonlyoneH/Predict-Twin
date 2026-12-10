@@ -1,80 +1,89 @@
 /**
- * Pi lab (/pi-lab, not linked from the menu): a page for one Raspberry Pi 4B.
- *  - Hand-entered values (temperature, interfaces, USB ports, processes), labelled "Test input";
- *    the entry fields fold away behind an "Edit values" dropdown. Kept in localStorage only.
- *  - The real Python model's live output for the fleet's Raspberry Pi machine (health, risk, readings),
- *    read from the backend and labelled with what the machine is (simulated Pi or device).
- * Lives on branch test/pi-lab.
+ * Pi lab (/pi-lab, not linked from the menu): one Raspberry Pi 4B over MQTT.
+ *  - Set the broker and the topics (each with a role); the backend subscribes (backend/src/routes/piLab.ts).
+ *  - Everything shown comes from those messages: twin, charts, interfaces, USB devices, processes.
+ *  - The readings are scored by the trained Raspberry Pi model (Isolation Forest + load-aware temperature residual).
+ * On the Pi: `npm --prefix pi-agent run mqtt -- --url mqtt://<laptop-ip>:1883`. Lives on branch test/pi-lab.
  */
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Area, AreaChart, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { api } from '../api';
 import { PageHeader } from '../components/Shell';
 import { Button } from '../components/ui';
 import { buildParts, LEVEL_VAR, PI_TEMP_HOT, PI_TEMP_WARN, piTempLevel } from '../components/twin3d/parts';
 import { useFleet } from '../hooks/useData';
-import type { HealthResult, LiveReading } from '../types';
 
 const Twin3D = lazy(() => import('../components/twin3d/Twin3D'));
 
-interface Iface { name: string; driver: string; state: 'UP' | 'DOWN'; ip: string }
-interface UsbPort { port: string; device: string }
-interface Proc { pid: number; user: string; cmd: string; cpu: number; mem: number }
-interface Lab {
-  host: string;
-  baseTemp: number;
-  swing: number; // ± °C
-  periodS: number;
-  cpuLoad: number;
-  hasFan: boolean;
-  ifaces: Iface[];
-  usb: UsbPort[];
-  procs: Proc[];
-}
-
-const KEY = 'pi-lab.v1';
-/** Assumption: the Pi's temperature stays within ±2 °C of its base value. */
-const MAX_SWING = 2;
-const PORTS = ['USB 3.0 (blue) top', 'USB 3.0 (blue) bottom', 'USB 2.0 (black) top', 'USB 2.0 (black) bottom'];
-
-const DEFAULT: Lab = {
-  host: 'raspberrypi',
-  baseTemp: 62,
-  swing: 2,
-  periodS: 30,
-  cpuLoad: 40,
-  hasFan: false,
-  ifaces: [
-    { name: 'eth0', driver: 'bcmgenet', state: 'DOWN', ip: '' },
-    { name: 'wlan0', driver: 'brcmfmac', state: 'UP', ip: '192.168.1.42' },
-    { name: 'wlan1', driver: 'rtl8192cu', state: 'UP', ip: '' },
-    { name: 'wlan2', driver: 'mt7601u', state: 'DOWN', ip: '' },
-  ],
-  usb: PORTS.map((port) => ({ port, device: '' })),
-  procs: [
-    { pid: 1, user: 'root', cmd: '/sbin/init', cpu: 0.1, mem: 0.3 },
-    { pid: 612, user: 'root', cmd: '/usr/sbin/sshd -D', cpu: 0.0, mem: 0.2 },
-    { pid: 1204, user: 'pi', cmd: 'python3 monitor.py', cpu: 12.5, mem: 1.8 },
-  ],
+type Role = 'state' | 'cpu_temp' | 'cpu_load' | 'cpu_freq' | 'display';
+const ROLE_TEXT: Record<Role, string> = {
+  state: 'Pi state (JSON)',
+  cpu_temp: 'CPU temperature',
+  cpu_load: 'CPU load',
+  cpu_freq: 'CPU clock',
+  display: 'Display only',
 };
-
-function load(): Lab {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return DEFAULT;
-    const l = { ...DEFAULT, ...(JSON.parse(raw) as Partial<Lab>) };
-    return { ...l, swing: Math.min(MAX_SWING, Math.max(0, l.swing)) };
-  } catch {
-    return DEFAULT;
-  }
+interface TopicCfg { topic: string; role: Role }
+interface Seen { topic: string; role: Role; payload: string; at: string; count: number }
+interface Sample { ts: string; cpu_temp: number; cpu_load: number; cpu_freq: number; load_1m: number | null; load_5m: number | null }
+interface Iface { name: string; driver: string | null; state: string; mac: string | null; ip: string | null; wireless: boolean; signal_dbm: number | null }
+interface UsbDev { port: string; bus: number | null; vendor: string | null; product_id: string | null; manufacturer: string | null; product: string | null; speed_mbps: number | null; hub: boolean }
+interface Proc { pid: number; user: string; cpu: number; mem: number; cmd: string }
+interface PiState {
+  host?: string;
+  cpu_temp?: number | null;
+  cpu_load?: number | null;
+  cpu_freq?: number | null;
+  mem_used?: number | null;
+  disk_used?: number | null;
+  core_volts?: number | null;
+  uptime?: number | null;
+  under_voltage?: boolean;
+  throttled?: boolean;
+  freq_capped?: boolean;
+  soft_temp_limit?: boolean;
+  ifaces?: Iface[];
+  usb?: UsbDev[];
+  procs?: Proc[];
+}
+interface View {
+  url: string;
+  username: string;
+  hasPassword: boolean;
+  topics: TopicCfg[];
+  status: 'off' | 'connecting' | 'connected' | 'error';
+  error: string | null;
+  seen: Seen[];
+  state: PiState | null;
+  stateAt: string | null;
+  samples: Sample[];
+}
+interface ScoreOut {
+  status: string;
+  model_version: string | null;
+  results: { ts: string; health_pct: number; failure_risk: number; early_warning: boolean; anomaly_score: number; warmup?: boolean; deviation_sigma: Record<string, number> | null; contributions: Record<string, number> | null }[];
 }
 
-const num = (s: string, d = 0) => (Number.isFinite(Number(s)) && s.trim() !== '' ? Number(s) : d);
-const clockFor = (temp: number, load: number) => (temp >= 85 ? 600 : temp >= 80 ? 1000 : load > 15 ? 1500 : 600);
+const STATUS_COLOR: Record<View['status'], string> = { off: 'var(--text-2)', connecting: 'var(--warning)', connected: 'var(--good)', error: 'var(--critical)' };
+const hhmmss = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const ago = (iso: string | null) => {
+  if (!iso) return '—';
+  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+};
+const fmt = (v: number | null | undefined, d = 1, u = '') => (v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(d)}${u ? ` ${u}` : ''}`);
+const cell: React.CSSProperties = { padding: '4px 6px', textAlign: 'left', verticalAlign: 'top' };
+const tbl: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 13 };
 
-function Tag({ children = 'Test input' }: { children?: ReactNode }) {
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api/pi-lab${path}`, { ...init, headers: { 'Content-Type': 'application/json' } });
+  const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`);
+  return body;
+}
+
+function Pill({ children, color }: { children: ReactNode; color?: string }) {
   return (
-    <span style={{ background: 'var(--surface-3)', borderRadius: 6, padding: '2px 8px', fontSize: 12, fontWeight: 600 }}>{children}</span>
+    <span style={{ background: 'var(--surface-3)', color, borderRadius: 6, padding: '2px 8px', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>{children}</span>
   );
 }
 
@@ -83,7 +92,7 @@ function Section({ title, tag, children, actions }: { title: ReactNode; tag?: Re
     <div className="card" style={{ display: 'grid', gap: 12, alignContent: 'start' }}>
       <div className="chart-head">
         <div className="chart-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          {title} {tag ?? <Tag />}
+          {title} {tag}
         </div>
         {actions}
       </div>
@@ -92,27 +101,16 @@ function Section({ title, tag, children, actions }: { title: ReactNode; tag?: Re
   );
 }
 
-/** Entry fields, folded away until opened. */
-function Edit({ children, label = 'Edit values' }: { children: ReactNode; label?: string }) {
+function Tile({ k, v, color }: { k: string; v: ReactNode; color?: string }) {
   return (
-    <details style={{ borderTop: '1px solid var(--border)', paddingTop: 8 }}>
-      <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 13 }}>{label}</summary>
-      <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>{children}</div>
-    </details>
+    <div className="card" style={{ padding: 10 }}>
+      <div className="muted small">{k}</div>
+      <div style={{ fontWeight: 700, fontSize: 18, color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v}</div>
+    </div>
   );
 }
 
-function Mini({
-  title,
-  data,
-  dataKey,
-  unit,
-  color,
-  domain,
-  refs = [],
-  area = false,
-  digits = 1,
-}: {
+function Mini({ title, data, dataKey, unit, color, domain, refs = [], area = false, digits = 1 }: {
   title: string;
   data: object[];
   dataKey: string;
@@ -132,39 +130,128 @@ function Mini({
         <strong>{last != null ? `${last.toFixed(digits)} ${unit}` : '—'}</strong>
       </div>
       <div style={{ height: 120 }}>
-        <ResponsiveContainer>
-          <Chart data={data} margin={{ top: 4, right: 6, bottom: 0, left: -22 }}>
-            <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={30} />
-            <YAxis domain={domain ?? ['auto', 'auto']} tick={{ fontSize: 10 }} />
-            <Tooltip formatter={(v: number) => `${Number(v).toFixed(digits)} ${unit}`} />
-            {refs.map((r) => (
-              <ReferenceLine key={r.y} y={r.y} stroke={r.color} strokeDasharray="4 4" />
-            ))}
-            {area ? (
-              <Area type="monotone" dataKey={dataKey} stroke={color} fill={color} fillOpacity={0.15} isAnimationActive={false} strokeWidth={2} connectNulls />
-            ) : (
-              <Line type="monotone" dataKey={dataKey} stroke={color} dot={false} isAnimationActive={false} strokeWidth={2} connectNulls />
-            )}
-          </Chart>
-        </ResponsiveContainer>
+        {data.length === 0 ? (
+          <div className="muted small" style={{ display: 'grid', placeItems: 'center', height: '100%', border: '1px dashed var(--border)', borderRadius: 8 }}>No data yet</div>
+        ) : (
+          <ResponsiveContainer>
+            <Chart data={data} margin={{ top: 4, right: 6, bottom: 0, left: -22 }}>
+              <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={30} />
+              <YAxis domain={domain ?? ['auto', 'auto']} tick={{ fontSize: 10 }} />
+              <Tooltip formatter={(v: number) => `${Number(v).toFixed(digits)} ${unit}`} />
+              {refs.map((r) => (
+                <ReferenceLine key={r.y} y={r.y} stroke={r.color} strokeDasharray="4 4" />
+              ))}
+              {area ? (
+                <Area type="monotone" dataKey={dataKey} stroke={color} fill={color} fillOpacity={0.15} isAnimationActive={false} strokeWidth={2} connectNulls />
+              ) : (
+                <Line type="monotone" dataKey={dataKey} stroke={color} dot={false} isAnimationActive={false} strokeWidth={2} connectNulls />
+              )}
+            </Chart>
+          </ResponsiveContainer>
+        )}
       </div>
     </div>
   );
 }
 
-const cell: React.CSSProperties = { padding: '4px 6px', textAlign: 'left' };
-const tbl: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 13 };
-const hhmmss = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+/** Broker + topics. Saving (re)connects the backend's MQTT client. */
+function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: View) => void }) {
+  const [url, setUrl] = useState('mqtt://host.docker.internal:1883');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [topics, setTopics] = useState<TopicCfg[]>([{ topic: 'pi/+/state', role: 'state' }]);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
-interface Sample { ts: string; label: string; temp: number; freq: number; load: number }
-interface ScoreOut {
-  status: string;
-  model_version: string | null;
-  results: { ts: string; health_pct: number; failure_risk: number; early_warning: boolean; warmup?: boolean; deviation_sigma: Record<string, number> | null; contributions: Record<string, number> | null }[];
+  // take the backend's current settings once
+  useEffect(() => {
+    if (!view || loaded) return;
+    setLoaded(true);
+    if (view.url) {
+      setUrl(view.url);
+      setUsername(view.username);
+      if (view.topics.length) setTopics(view.topics);
+    }
+  }, [view, loaded]);
+
+  const save = async (connect: boolean) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const body: Record<string, unknown> = { url: connect ? url : '', username, topics: topics.filter((t) => t.topic.trim()) };
+      if (password) body.password = password;
+      onSaved(await call<View>('/mqtt', { method: 'PUT', body: JSON.stringify(body) }));
+      setPassword('');
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const upd = (i: number, patch: Partial<TopicCfg>) => setTopics((ts) => ts.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const status = view?.status ?? 'off';
+
+  return (
+    <Section
+      title="MQTT connection"
+      tag={<Pill color={STATUS_COLOR[status]}>● {status}{view?.url && status !== 'off' ? ` · ${view.url}` : ''}</Pill>}
+      actions={
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Button size="sm" variant="primary" disabled={busy || !url.trim()} onClick={() => void save(true)}>
+            {status === 'off' ? 'Connect' : 'Save & reconnect'}
+          </Button>
+          {status !== 'off' && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void save(false)}>
+              Disconnect
+            </Button>
+          )}
+        </div>
+      }
+    >
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
+        <label className="field">Broker URL<input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="mqtt://192.168.1.10:1883" /></label>
+        <label className="field">Username<input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="optional" autoComplete="off" /></label>
+        <label className="field">
+          Password
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={view?.hasPassword ? '(kept)' : 'optional'} autoComplete="new-password" />
+        </label>
+      </div>
+      <table style={tbl}>
+        <thead>
+          <tr><th style={cell}>Topic (+ and # allowed)</th><th style={cell}>Role</th><th style={cell} /></tr>
+        </thead>
+        <tbody>
+          {topics.map((t, i) => (
+            <tr key={i}>
+              <td style={cell}><input type="text" aria-label="Topic" value={t.topic} onChange={(e) => upd(i, { topic: e.target.value })} placeholder="pi/raspberrypi/cpu_temp" style={{ width: '100%' }} /></td>
+              <td style={cell}>
+                <select aria-label="Role" value={t.role} onChange={(e) => upd(i, { role: e.target.value as Role })}>
+                  {(Object.keys(ROLE_TEXT) as Role[]).map((r) => (
+                    <option key={r} value={r}>{ROLE_TEXT[r]}</option>
+                  ))}
+                </select>
+              </td>
+              <td style={cell}><Button size="sm" variant="ghost" aria-label={`Remove ${t.topic}`} onClick={() => setTopics((ts) => ts.filter((_, j) => j !== i))}>✕</Button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <Button size="sm" onClick={() => setTopics((ts) => [...ts, { topic: '', role: 'display' }])}>Add topic</Button>
+        <span className="muted small">Changes apply on “{status === 'off' ? 'Connect' : 'Save & reconnect'}”.</span>
+      </div>
+      {(err || view?.error) && <div className="small" style={{ color: 'var(--critical)' }}>{err ?? view?.error}</div>}
+      <div className="muted small">
+        On the Pi: <code>npm --prefix pi-agent run mqtt -- --url mqtt://&lt;this-laptop-ip&gt;:1883</code> publishes <code>pi/&lt;hostname&gt;/state</code> (JSON) and{' '}
+        <code>pi/&lt;hostname&gt;/cpu_temp</code>, <code>cpu_load</code>, <code>cpu_freq</code>, <code>mem_used</code>.
+      </div>
+    </Section>
+  );
 }
 
-/** The real Python model scoring the hand-entered series (POST /api/pi-lab/score every 5 s). */
-function InputScorePanel({ series }: { series: Sample[] }) {
+/** Model score of the MQTT samples (POST /api/pi-lab/score every 5 s). */
+function ScorePanel({ samples }: { samples: Sample[] }) {
   const { machines } = useFleet();
   const pi = (machines ?? []).find((m) => m.profile === 'raspberry-pi-4b') ?? null;
   const [out, setOut] = useState<ScoreOut | null>(null);
@@ -177,65 +264,48 @@ function InputScorePanel({ series }: { series: Sample[] }) {
   }, []);
 
   useEffect(() => {
-    if (series.length < 5) return;
+    if (samples.length < 5) return;
     let alive = true;
-    void (async () => {
-      try {
-        const res = await fetch('/api/pi-lab/score', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ machine: pi?.name, readings: series.map((p) => ({ ts: p.ts, cpu_temp: p.temp, cpu_load: p.load, cpu_freq: p.freq })) }),
-        });
-        const body = (await res.json().catch(() => ({}))) as ScoreOut & { error?: string };
-        if (!alive) return;
-        if (!res.ok) throw new Error(body.error ?? `${res.status}`);
-        setOut(body);
-        setErr(null);
-      } catch (e) {
-        if (alive) setErr((e as Error).message);
-      }
-    })();
+    call<ScoreOut>('/score', { method: 'POST', body: JSON.stringify({ machine: pi?.name, readings: samples.slice(-600) }) })
+      .then((o) => {
+        if (alive) {
+          setOut(o);
+          setErr(null);
+        }
+      })
+      .catch((e: Error) => alive && setErr(e.message));
     return () => {
       alive = false;
     };
   }, [tick, pi?.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = (out?.results ?? []).filter((r) => !r.warmup);
-  const data = rows.map((r) => ({
-    label: hhmmss(r.ts),
-    health: r.health_pct,
-    risk: r.failure_risk * 100,
-    excess: r.deviation_sigma?.temp_excess ?? null,
-  }));
+  const data = rows.map((r) => ({ label: hhmmss(r.ts), health: r.health_pct, risk: r.failure_risk * 100, anomaly: r.anomaly_score, excess: r.deviation_sigma?.temp_excess ?? null }));
   const last = rows[rows.length - 1];
   const drivers = last?.contributions ? Object.entries(last.contributions).sort((a, b) => b[1] - a[1]).slice(0, 5) : [];
 
   return (
-    <Section title="Python model · score of the test input" tag={<Tag>Test input → model</Tag>}>
-      {err ? (
-        <div className="muted small">Could not score: {err}</div>
+    <Section title="Model score" tag={<Pill>Isolation Forest · {pi?.name ?? 'Pi'} model{out?.model_version ? ` ${out.model_version}` : ''}</Pill>}>
+      {samples.length < 5 ? (
+        <div className="muted small">Waiting for CPU temperature, load and clock over MQTT (a state topic, or one topic for each).</div>
+      ) : err ? (
+        <div className="small" style={{ color: 'var(--critical)' }}>Could not score: {err}</div>
       ) : out?.status === 'untrained' ? (
-        <div className="muted small">No trained Raspberry Pi model yet. Train the Pi machine (Settings → Train model), then this scores the values above.</div>
+        <div className="muted small">No trained Raspberry Pi model yet: train the Pi machine (its Settings tab → Train model).</div>
       ) : !last ? (
-        <div className="muted small">Collecting the first 30 seconds of input…</div>
+        <div className="muted small">Collecting the first 30 seconds…</div>
       ) : (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
-            {[
-              ['Health', `${last.health_pct.toFixed(1)} %`],
-              ['Failure risk', `${(last.failure_risk * 100).toFixed(1)} %`],
-              ['Early warning', last.early_warning ? 'yes' : 'no'],
-              ['Model', `${pi?.name ?? 'profile'} · ${out?.model_version ?? '—'}`],
-            ].map(([k, v]) => (
-              <div key={k} className="card" style={{ padding: 10 }}>
-                <div className="muted small">{k}</div>
-                <div style={{ fontWeight: 700, fontSize: 18, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v}</div>
-              </div>
-            ))}
+            <Tile k="Health" v={`${last.health_pct.toFixed(1)} %`} />
+            <Tile k="Failure risk" v={`${(last.failure_risk * 100).toFixed(1)} %`} />
+            <Tile k="Anomaly score" v={last.anomaly_score.toFixed(3)} />
+            <Tile k="Early warning" v={last.early_warning ? 'yes' : 'no'} color={last.early_warning ? 'var(--critical)' : undefined} />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16 }}>
             <Mini title="Health score" data={data} dataKey="health" unit="%" color="var(--series-1)" domain={[0, 100]} area />
             <Mini title="Failure risk" data={data} dataKey="risk" unit="%" color="var(--series-3)" domain={[0, 100]} area />
+            <Mini title="Isolation Forest anomaly score" data={data} dataKey="anomaly" unit="" color="var(--series-7)" digits={3} />
             <Mini title="Temperature above expected (for its load)" data={data} dataKey="excess" unit="σ" color="var(--series-5)" refs={[{ y: 2, color: 'var(--warning)' }, { y: 4, color: 'var(--critical)' }]} />
           </div>
           {drivers.length > 0 && (
@@ -252,85 +322,10 @@ function InputScorePanel({ series }: { series: Sample[] }) {
               ))}
             </div>
           )}
-          <div className="muted small">The values entered above, scored by the trained Raspberry Pi model every 5 s. Nothing is stored.</div>
-        </>
-      )}
-    </Section>
-  );
-}
-
-/** The real model's output for the fleet's Raspberry Pi (polls the backend every 5 s). */
-function ModelPanel() {
-  const { machines } = useFleet();
-  const pi = (machines ?? []).find((m) => m.profile === 'raspberry-pi-4b') ?? null;
-  const [readings, setReadings] = useState<LiveReading[]>([]);
-  const [health, setHealth] = useState<HealthResult[]>([]);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!pi) return;
-    let alive = true;
-    const pull = async () => {
-      const from = new Date(Date.now() - 15 * 60_000);
-      try {
-        const [r, h] = await Promise.all([api.readings(pi.id, from, 300), api.health(pi.id, from, 900)]);
-        if (alive) {
-          setReadings(r);
-          setHealth(h);
-          setErr(null);
-        }
-      } catch (e) {
-        if (alive) setErr((e as Error).message);
-      }
-    };
-    void pull();
-    const id = setInterval(() => void pull(), 5000);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
-  }, [pi?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const hData = useMemo(
-    () => [...health].sort((a, b) => a.ts.localeCompare(b.ts)).map((h) => ({ label: hhmmss(h.ts), health: h.healthPct, risk: h.failureRisk != null ? h.failureRisk * 100 : null, excess: h.deviationSigma?.temp_excess ?? null })),
-    [health],
-  );
-  const rData = useMemo(
-    () => [...readings].sort((a, b) => a.ts.localeCompare(b.ts)).map((r) => ({ label: hhmmss(r.ts), temp: r.values.cpu_temp ?? null, load: r.values.cpu_load ?? null, freq: r.values.cpu_freq ?? null })),
-    [readings],
-  );
-  const latest = pi?.latestHealth ?? null;
-
-  const tag = pi ? <Tag>{pi.simulated ? 'Simulated Pi' : 'Device'} · {pi.name}</Tag> : <Tag>No Pi in fleet</Tag>;
-  return (
-    <Section title="Python model · live score" tag={tag}>
-      {!pi ? (
-        <div className="muted small">No Raspberry Pi 4B machine in the fleet. Add one under Manage machines (or start the simulated Pi).</div>
-      ) : (
-        <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
-            {[
-              ['Health', latest?.healthPct != null ? `${latest.healthPct.toFixed(1)} %` : '—'],
-              ['Failure risk', latest?.failureRisk != null ? `${(latest.failureRisk * 100).toFixed(1)} %` : '—'],
-              ['Early warning', latest?.earlyWarning == null ? '—' : latest.earlyWarning ? 'yes' : 'no'],
-              ['Model', latest?.modelVersion ?? (pi.available ? 'learning' : 'offline')],
-            ].map(([k, v]) => (
-              <div key={k} className="card" style={{ padding: 10 }}>
-                <div className="muted small">{k}</div>
-                <div style={{ fontWeight: 700, fontSize: 18 }}>{v}</div>
-              </div>
-            ))}
+          <div className="muted small">
+            The last {Math.min(samples.length, 600)} MQTT samples, scored every 5 s by the {pi?.name ?? 'Raspberry Pi'} model. It knows how hot that Pi runs for its load, so train it on the
+            Pi you publish from for a fair score.
           </div>
-          {err && <div className="muted small">Could not load model data: {err}</div>}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 16 }}>
-            <Mini title="Health score" data={hData} dataKey="health" unit="%" color="var(--series-1)" domain={[0, 100]} area />
-            <Mini title="Failure risk" data={hData} dataKey="risk" unit="%" color="var(--series-3)" domain={[0, 100]} area />
-            <Mini title="Temperature above expected (for its load)" data={hData} dataKey="excess" unit="σ" color="var(--series-5)" refs={[{ y: 2, color: 'var(--warning)' }, { y: 4, color: 'var(--critical)' }]} />
-            <Mini title="CPU temperature" data={rData} dataKey="temp" unit="°C" color="var(--series-2)" refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
-            <Mini title="CPU load" data={rData} dataKey="load" unit="%" color="var(--series-4)" domain={[0, 100]} digits={0} area />
-            <Mini title="CPU clock" data={rData} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 1600]} digits={0} />
-          </div>
-          <div className="muted small">Last 15 minutes from the backend, refreshed every 5 s.</div>
         </>
       )}
     </Section>
@@ -338,214 +333,208 @@ function ModelPanel() {
 }
 
 export function PiLabPage() {
-  const [lab, setLab] = useState<Lab>(load);
-  const [series, setSeries] = useState<Sample[]>([]);
-  const [now, setNow] = useState<number | null>(null);
+  const [view, setView] = useState<View | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [hasFan, setHasFan] = useState(false);
 
-  useEffect(() => localStorage.setItem(KEY, JSON.stringify(lab)), [lab]);
-
-  // Temperature = entered base ± entered swing (sine over the entered period, plus a little jitter).
   useEffect(() => {
-    const t0 = Date.now();
-    const id = setInterval(() => {
-      const t = (Date.now() - t0) / 1000;
-      const raw = lab.baseTemp + lab.swing * Math.sin((2 * Math.PI * t) / Math.max(2, lab.periodS)) + (Math.random() - 0.5) * 0.3;
-      // never more than ±2 °C from the base, jitter included
-      const temp = Math.round(Math.min(lab.baseTemp + MAX_SWING, Math.max(lab.baseTemp - MAX_SWING, raw)) * 10) / 10;
-      setNow(temp);
-      setSeries((s) => [...s.slice(-179), { ts: new Date().toISOString(), label: `${Math.round(t)}s`, temp, freq: clockFor(temp, lab.cpuLoad), load: lab.cpuLoad }]);
-    }, 1000);
-    return () => clearInterval(id);
-  }, [lab.baseTemp, lab.swing, lab.periodS, lab.cpuLoad]);
+    let alive = true;
+    const pull = () =>
+      call<View>('/mqtt')
+        .then((v) => {
+          if (alive) {
+            setView(v);
+            setErr(null);
+          }
+        })
+        .catch((e: Error) => alive && setErr(e.message));
+    void pull();
+    const id = setInterval(() => void pull(), 1000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, []);
 
-  const set = <K extends keyof Lab>(k: K, v: Lab[K]) => setLab((l) => ({ ...l, [k]: v }));
-  const temp = now ?? lab.baseTemp;
-  const freq = clockFor(temp, lab.cpuLoad);
-  const values: Record<string, number | null> = { cpu_temp: temp, cpu_load: lab.cpuLoad, cpu_freq: freq, soft_temp_limit: temp >= 80 ? 1 : 0, throttled: temp >= 85 ? 1 : 0 };
+  const samples = useMemo(() => view?.samples ?? [], [view]);
+  const st = view?.state ?? null;
+  const lastS = samples[samples.length - 1] ?? null;
+  const temp = lastS?.cpu_temp ?? st?.cpu_temp ?? null;
+  const load = lastS?.cpu_load ?? st?.cpu_load ?? null;
+  const freq = lastS?.cpu_freq ?? st?.cpu_freq ?? null;
+  const series = useMemo(() => samples.slice(-300).map((s) => ({ label: hhmmss(s.ts), temp: s.cpu_temp, load: s.cpu_load, freq: s.cpu_freq })), [samples]);
+  const temps = series.map((s) => s.temp);
+  const lo = temps.length ? Math.min(...temps) : null;
+  const hi = temps.length ? Math.max(...temps) : null;
+
+  const values: Record<string, number | null> = {
+    cpu_temp: temp,
+    cpu_load: load,
+    cpu_freq: freq,
+    soft_temp_limit: st?.soft_temp_limit ? 1 : 0,
+    throttled: st?.throttled ? 1 : 0,
+  };
   const sensors = [
     { key: 'cpu_temp', label: 'CPU temperature', unit: '°C', digits: 1 },
     { key: 'cpu_load', label: 'CPU load', unit: '%', digits: 0 },
     { key: 'cpu_freq', label: 'CPU clock', unit: 'MHz', digits: 0 },
   ];
-  const parts = useMemo(() => buildParts({ twin: 'pi', sensors, values, health: null, scored: false, spec: null }), [temp, lab.cpuLoad]); // eslint-disable-line react-hooks/exhaustive-deps
-  const lo = series.length ? Math.min(...series.map((p) => p.temp)) : null;
-  const hi = series.length ? Math.max(...series.map((p) => p.temp)) : null;
+  const parts = useMemo(() => buildParts({ twin: 'pi', sensors, values, health: null, scored: false, spec: null }), [temp, load, freq]); // eslint-disable-line react-hooks/exhaustive-deps
   const level = piTempLevel(temp);
-  const usedPorts = lab.usb.filter((u) => u.device.trim()).length;
-  const procCpu = lab.procs.reduce((a, p) => a + p.cpu, 0);
-
-  const updIface = (i: number, patch: Partial<Iface>) => set('ifaces', lab.ifaces.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-  const updProc = (i: number, patch: Partial<Proc>) => set('procs', lab.procs.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const host = st?.host ?? null;
+  const flags = st ? [st.under_voltage && 'under-voltage', st.throttled && 'throttled', st.freq_capped && 'clock capped', st.soft_temp_limit && 'soft temp limit'].filter(Boolean) : [];
 
   return (
     <>
-      <PageHeader
-        title={`Pi lab · ${lab.host}`}
-        subtitle="Raspberry Pi 4B: hand-entered test input and the Python model's live score"
-        actions={
-          <Button size="sm" variant="ghost" onClick={() => { setLab(DEFAULT); setSeries([]); }}>
-            Reset
-          </Button>
-        }
-      />
+      <PageHeader title={`Pi lab${host ? ` · ${host}` : ''}`} subtitle="Raspberry Pi 4B over MQTT, scored by the Isolation Forest model" />
+      {err && <div className="card small" style={{ color: 'var(--critical)', marginBottom: 16 }}>Backend: {err}</div>}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+      <ConnectionCard view={view} onSaved={setView} />
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 16, alignItems: 'start', marginTop: 16 }}>
         <div className="card">
           <div className="chart-head">
-            <div className="chart-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>Digital twin <Tag /></div>
-            <span style={{ fontWeight: 700, color: LEVEL_VAR[level] }}>
-              {temp.toFixed(1)} °C · {freq} MHz{temp >= 80 ? ' · clock capped' : ''}
-            </span>
+            <div className="chart-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              Digital twin {view?.stateAt && <Pill>last message {ago(view.stateAt)}</Pill>}
+            </div>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <label className="small" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input type="checkbox" checked={hasFan} onChange={(e) => setHasFan(e.target.checked)} /> fan fitted
+              </label>
+              <span style={{ fontWeight: 700, color: LEVEL_VAR[level] }}>
+                {fmt(temp, 1, '°C')} · {fmt(freq, 0, 'MHz')}
+              </span>
+            </div>
           </div>
           <div className="twin3d-stage" style={{ marginTop: 10 }}>
             <Suspense fallback={<div className="twin3d-loading">Loading 3D model…</div>}>
-              <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: lab.hasFan, noFan: !lab.hasFan }} />
+              <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: hasFan, noFan: !hasFan }} />
             </Suspense>
           </div>
         </div>
 
-        <Section title="Temperature">
+        <Section title="CPU">
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
-            {[
-              ['Now', `${temp.toFixed(1)} °C`],
-              ['Min / max', lo != null && hi != null ? `${lo.toFixed(1)} / ${hi.toFixed(1)}` : '—'],
-              ['Swing', lo != null && hi != null ? `${(hi - lo).toFixed(1)} °C` : '—'],
-            ].map(([k, v]) => (
-              <div key={k} className="card" style={{ padding: 10 }}>
-                <div className="muted small">{k}</div>
-                <div style={{ fontWeight: 700, fontSize: 18 }}>{v}</div>
-              </div>
-            ))}
+            <Tile k="Temperature" v={fmt(temp, 1, '°C')} color={LEVEL_VAR[level]} />
+            <Tile k="Min / max" v={lo != null && hi != null ? `${lo.toFixed(1)} / ${hi.toFixed(1)}` : '—'} />
+            <Tile k="Swing" v={lo != null && hi != null ? `${(hi - lo).toFixed(1)} °C` : '—'} />
           </div>
-          <Mini title="CPU temperature" data={series} dataKey="temp" unit="°C" color="var(--series-1)" domain={[lab.baseTemp - 3, lab.baseTemp + 3]} refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
-          <Mini title="CPU clock (from temperature and load)" data={series} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 1600]} digits={0} />
-          <div className="muted small">Assumed stable: within ±{MAX_SWING} °C of {lab.baseTemp} °C · Cooling: {lab.hasFan ? 'heatsink + fan' : 'heatsink only, no fan'} · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, clock capped ≥ 80 °C</div>
-          <Edit>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-              <label className="field">Base temperature (°C)<input type="number" value={lab.baseTemp} onChange={(e) => set('baseTemp', num(e.target.value, lab.baseTemp))} /></label>
-              <label className="field">Fluctuation ± (°C, at most {MAX_SWING})<input type="number" min={0} max={MAX_SWING} step={0.1} value={lab.swing} onChange={(e) => set('swing', Math.min(MAX_SWING, Math.max(0, num(e.target.value, lab.swing))))} /></label>
-              <label className="field">Period (s)<input type="number" min={2} value={lab.periodS} onChange={(e) => set('periodS', Math.max(2, num(e.target.value, lab.periodS)))} /></label>
-              <label className="field">CPU load (%)<input type="number" min={0} max={100} value={lab.cpuLoad} onChange={(e) => set('cpuLoad', Math.min(100, Math.max(0, num(e.target.value, lab.cpuLoad))))} /></label>
-              <label className="field">Hostname<input type="text" value={lab.host} onChange={(e) => set('host', e.target.value)} /></label>
-              <label className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 22 }}>
-                <input type="checkbox" checked={lab.hasFan} onChange={(e) => set('hasFan', e.target.checked)} /> Fan fitted
-              </label>
-            </div>
-          </Edit>
+          <Mini title="CPU temperature" data={series} dataKey="temp" unit="°C" color="var(--series-1)" refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
+          <Mini title="CPU load" data={series} dataKey="load" unit="%" color="var(--series-4)" domain={[0, 100]} digits={0} area />
+          <Mini title="CPU clock" data={series} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 2000]} digits={0} />
+          <div className="muted small">Last {series.length} s · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, the firmware caps the clock at 80 °C</div>
         </Section>
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <InputScorePanel series={series} />
+        <ScorePanel samples={samples} />
       </div>
 
-      <div style={{ marginTop: 16 }}>
-        <ModelPanel />
-      </div>
+      {st && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10, marginTop: 16 }}>
+          <Tile k="Memory used" v={fmt(st.mem_used, 1, '%')} />
+          <Tile k="Disk used" v={fmt(st.disk_used, 1, '%')} />
+          <Tile k="Core voltage" v={fmt(st.core_volts, 3, 'V')} />
+          <Tile k="Uptime" v={st.uptime != null ? `${Math.floor(st.uptime / 3600)} h ${Math.floor((st.uptime % 3600) / 60)} min` : '—'} />
+          <Tile k="Firmware flags" v={flags.length ? flags.join(', ') : 'none'} color={flags.length ? 'var(--critical)' : 'var(--good)'} />
+        </div>
+      )}
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16, marginTop: 16 }}>
-        <Section title="Network interfaces">
-          <table style={tbl}>
-            <thead><tr><th style={cell}>Name</th><th style={cell}>Driver</th><th style={cell}>State</th><th style={cell}>IP</th></tr></thead>
-            <tbody>
-              {lab.ifaces.map((x, i) => (
-                <tr key={i}>
-                  <td style={cell}><strong>{x.name}</strong></td>
-                  <td style={cell}>{x.driver || '—'}</td>
-                  <td style={{ ...cell, color: x.state === 'UP' ? 'var(--good)' : 'var(--text-2)', fontWeight: 600 }}>{x.state}</td>
-                  <td style={cell}>{x.ip || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="muted small">{lab.ifaces.filter((x) => x.state === 'UP').length} of {lab.ifaces.length} interfaces up</div>
-          <Edit>
+        <Section title="Network interfaces" tag={st?.ifaces ? <Pill>{st.ifaces.filter((i) => i.state === 'UP').length} of {st.ifaces.length} up</Pill> : undefined}>
+          {!st?.ifaces?.length ? (
+            <div className="muted small">Comes with the Pi state topic.</div>
+          ) : (
             <table style={tbl}>
+              <thead><tr><th style={cell}>Name</th><th style={cell}>Driver</th><th style={cell}>State</th><th style={cell}>IP</th><th style={cell}>Signal</th></tr></thead>
               <tbody>
-                {lab.ifaces.map((x, i) => (
-                  <tr key={i}>
-                    <td style={cell}><input type="text" aria-label="Name" value={x.name} onChange={(e) => updIface(i, { name: e.target.value })} style={{ width: 80 }} /></td>
-                    <td style={cell}><input type="text" aria-label="Driver" value={x.driver} onChange={(e) => updIface(i, { driver: e.target.value })} style={{ width: 100 }} /></td>
-                    <td style={cell}>
-                      <select aria-label="State" value={x.state} onChange={(e) => updIface(i, { state: e.target.value as Iface['state'] })}>
-                        <option>UP</option><option>DOWN</option>
-                      </select>
-                    </td>
-                    <td style={cell}><input type="text" aria-label="IP" value={x.ip} placeholder="IP" onChange={(e) => updIface(i, { ip: e.target.value })} style={{ width: 120 }} /></td>
-                    <td style={cell}><Button size="sm" variant="ghost" aria-label={`Remove ${x.name}`} onClick={() => set('ifaces', lab.ifaces.filter((_, j) => j !== i))}>✕</Button></td>
+                {st.ifaces.map((x) => (
+                  <tr key={x.name}>
+                    <td style={cell}><strong>{x.name}</strong>{x.wireless && <span className="muted"> · Wi-Fi</span>}</td>
+                    <td style={cell}>{x.driver ?? '—'}</td>
+                    <td style={{ ...cell, color: x.state === 'UP' ? 'var(--good)' : 'var(--text-2)', fontWeight: 600 }}>{x.state}</td>
+                    <td style={cell}>{x.ip ?? '—'}</td>
+                    <td style={cell}>{x.signal_dbm != null ? `${x.signal_dbm} dBm` : '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <div><Button size="sm" onClick={() => set('ifaces', [...lab.ifaces, { name: `wlan${lab.ifaces.filter((x) => x.name.startsWith('wlan')).length}`, driver: '', state: 'DOWN', ip: '' }])}>Add interface</Button></div>
-          </Edit>
+          )}
         </Section>
 
-        <Section title="USB ports">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
-            {lab.usb.map((u) => {
-              const used = !!u.device.trim();
-              return (
-                <div key={u.port} className="card" style={{ padding: 10, borderLeft: `4px solid ${used ? 'var(--good)' : 'var(--border-strong)'}` }}>
-                  <div className="muted small">{u.port}</div>
-                  <div style={{ fontWeight: 700 }}>{used ? u.device : 'free'}</div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="muted small">{usedPorts} of 4 ports occupied</div>
-          <Edit>
-            {lab.usb.map((u, i) => (
-              <label key={u.port} className="field">
-                {u.port}
-                <input type="text" value={u.device} placeholder="device name (empty = free)" onChange={(e) => set('usb', lab.usb.map((p, j) => (j === i ? { ...p, device: e.target.value } : p)))} />
-              </label>
-            ))}
-          </Edit>
+        <Section title="USB devices" tag={st?.usb ? <Pill>{st.usb.filter((u) => !u.hub).length} connected</Pill> : undefined}>
+          {!st?.usb ? (
+            <div className="muted small">Comes with the Pi state topic.</div>
+          ) : st.usb.length === 0 ? (
+            <div className="muted small">No USB devices plugged in.</div>
+          ) : (
+            <table style={tbl}>
+              <thead><tr><th style={cell}>Bus-port</th><th style={cell}>Device</th><th style={cell}>ID</th><th style={cell}>Speed</th></tr></thead>
+              <tbody>
+                {st.usb.map((u) => (
+                  <tr key={u.port} style={u.hub ? { color: 'var(--text-2)' } : undefined}>
+                    <td style={cell}><code>{u.port}</code></td>
+                    <td style={cell}>{[u.manufacturer, u.product].filter(Boolean).join(' ') || '—'}{u.hub ? ' (hub)' : ''}</td>
+                    <td style={cell}><code>{u.vendor ?? '????'}:{u.product_id ?? '????'}</code></td>
+                    <td style={cell}>{u.speed_mbps != null ? `${u.speed_mbps >= 5000 ? 'USB 3' : u.speed_mbps >= 480 ? 'USB 2' : 'USB 1'} · ${u.speed_mbps} Mb/s` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </Section>
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <Section title="Running processes">
-          <table style={tbl}>
-            <thead><tr><th style={cell}>PID</th><th style={cell}>User</th><th style={cell}>Command</th><th style={cell}>%CPU</th><th style={cell}>%MEM</th></tr></thead>
-            <tbody>
-              {[...lab.procs].sort((a, b) => b.cpu - a.cpu).map((p, i) => (
-                <tr key={i}>
-                  <td style={cell}>{p.pid}</td>
-                  <td style={cell}>{p.user}</td>
-                  <td style={cell}><code>{p.cmd || '—'}</code></td>
-                  <td style={cell}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ display: 'inline-block', width: 60, height: 6, background: 'var(--surface-3)', borderRadius: 3 }}>
-                        <span style={{ display: 'block', width: `${Math.min(100, p.cpu)}%`, height: 6, background: 'var(--series-1)', borderRadius: 3 }} />
-                      </span>
-                      {p.cpu.toFixed(1)}
-                    </span>
-                  </td>
-                  <td style={cell}>{p.mem.toFixed(1)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="muted small">{lab.procs.length} processes · {procCpu.toFixed(1)} % CPU in total</div>
-          <Edit>
+        <Section title="Running processes" tag={st?.procs?.length ? <Pill>top {st.procs.length} by CPU</Pill> : undefined}>
+          {!st?.procs?.length ? (
+            <div className="muted small">Comes with the Pi state topic.</div>
+          ) : (
             <table style={tbl}>
+              <thead><tr><th style={cell}>PID</th><th style={cell}>User</th><th style={cell}>Command</th><th style={cell}>%CPU</th><th style={cell}>%MEM</th></tr></thead>
               <tbody>
-                {lab.procs.map((p, i) => (
-                  <tr key={i}>
-                    <td style={cell}><input type="number" aria-label="PID" value={p.pid} onChange={(e) => updProc(i, { pid: num(e.target.value, p.pid) })} style={{ width: 80 }} /></td>
-                    <td style={cell}><input type="text" aria-label="User" value={p.user} onChange={(e) => updProc(i, { user: e.target.value })} style={{ width: 70 }} /></td>
-                    <td style={cell}><input type="text" aria-label="Command" value={p.cmd} placeholder="command" onChange={(e) => updProc(i, { cmd: e.target.value })} style={{ width: '100%' }} /></td>
-                    <td style={cell}><input type="number" aria-label="%CPU" value={p.cpu} onChange={(e) => updProc(i, { cpu: num(e.target.value, p.cpu) })} style={{ width: 70 }} /></td>
-                    <td style={cell}><input type="number" aria-label="%MEM" value={p.mem} onChange={(e) => updProc(i, { mem: num(e.target.value, p.mem) })} style={{ width: 70 }} /></td>
-                    <td style={cell}><Button size="sm" variant="ghost" aria-label={`Remove ${p.cmd || p.pid}`} onClick={() => set('procs', lab.procs.filter((_, j) => j !== i))}>✕</Button></td>
+                {st.procs.map((p) => (
+                  <tr key={p.pid}>
+                    <td style={cell}>{p.pid}</td>
+                    <td style={cell}>{p.user}</td>
+                    <td style={cell}><code>{p.cmd}</code></td>
+                    <td style={cell}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ display: 'inline-block', width: 60, height: 6, background: 'var(--surface-3)', borderRadius: 3 }}>
+                          <span style={{ display: 'block', width: `${Math.min(100, p.cpu)}%`, height: 6, background: 'var(--series-1)', borderRadius: 3 }} />
+                        </span>
+                        {p.cpu.toFixed(1)}
+                      </span>
+                    </td>
+                    <td style={cell}>{p.mem.toFixed(1)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <div><Button size="sm" onClick={() => set('procs', [...lab.procs, { pid: 1000 + Math.floor(Math.random() * 30000), user: 'pi', cmd: '', cpu: 0, mem: 0 }])}>Add process</Button></div>
-          </Edit>
+          )}
+        </Section>
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <Section title="Topics" tag={view?.seen.length ? <Pill>{view.seen.length} receiving</Pill> : undefined}>
+          {!view?.seen.length ? (
+            <div className="muted small">No messages yet on the subscribed topics.</div>
+          ) : (
+            <table style={tbl}>
+              <thead><tr><th style={cell}>Topic</th><th style={cell}>Role</th><th style={cell}>Last message</th><th style={cell}>When</th><th style={cell}>Count</th></tr></thead>
+              <tbody>
+                {view.seen.map((s) => (
+                  <tr key={`${s.role}|${s.topic}`}>
+                    <td style={cell}><code>{s.topic}</code></td>
+                    <td style={cell}>{ROLE_TEXT[s.role]}</td>
+                    <td style={{ ...cell, maxWidth: 480 }}><code style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.payload}</code></td>
+                    <td style={cell}>{ago(s.at)}</td>
+                    <td style={cell}>{s.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </Section>
       </div>
     </>
