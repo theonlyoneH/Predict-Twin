@@ -33,12 +33,14 @@ interface Lab {
 }
 
 const KEY = 'pi-lab.v1';
+/** Assumption: the Pi's temperature stays within ±2 °C of its base value. */
+const MAX_SWING = 2;
 const PORTS = ['USB 3.0 (blue) top', 'USB 3.0 (blue) bottom', 'USB 2.0 (black) top', 'USB 2.0 (black) bottom'];
 
 const DEFAULT: Lab = {
   host: 'raspberrypi',
   baseTemp: 62,
-  swing: 3,
+  swing: 2,
   periodS: 30,
   cpuLoad: 40,
   hasFan: false,
@@ -59,7 +61,9 @@ const DEFAULT: Lab = {
 function load(): Lab {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? { ...DEFAULT, ...(JSON.parse(raw) as Partial<Lab>) } : DEFAULT;
+    if (!raw) return DEFAULT;
+    const l = { ...DEFAULT, ...(JSON.parse(raw) as Partial<Lab>) };
+    return { ...l, swing: Math.min(MAX_SWING, Math.max(0, l.swing)) };
   } catch {
     return DEFAULT;
   }
@@ -345,7 +349,9 @@ export function PiLabPage() {
     const t0 = Date.now();
     const id = setInterval(() => {
       const t = (Date.now() - t0) / 1000;
-      const temp = Math.round((lab.baseTemp + lab.swing * Math.sin((2 * Math.PI * t) / Math.max(2, lab.periodS)) + (Math.random() - 0.5) * 0.3) * 10) / 10;
+      const raw = lab.baseTemp + lab.swing * Math.sin((2 * Math.PI * t) / Math.max(2, lab.periodS)) + (Math.random() - 0.5) * 0.3;
+      // never more than ±2 °C from the base, jitter included
+      const temp = Math.round(Math.min(lab.baseTemp + MAX_SWING, Math.max(lab.baseTemp - MAX_SWING, raw)) * 10) / 10;
       setNow(temp);
       setSeries((s) => [...s.slice(-179), { ts: new Date().toISOString(), label: `${Math.round(t)}s`, temp, freq: clockFor(temp, lab.cpuLoad), load: lab.cpuLoad }]);
     }, 1000);
@@ -411,13 +417,13 @@ export function PiLabPage() {
               </div>
             ))}
           </div>
-          <Mini title="CPU temperature" data={series} dataKey="temp" unit="°C" color="var(--series-1)" domain={['dataMin - 2', 'dataMax + 2']} refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
+          <Mini title="CPU temperature" data={series} dataKey="temp" unit="°C" color="var(--series-1)" domain={[lab.baseTemp - 3, lab.baseTemp + 3]} refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
           <Mini title="CPU clock (from temperature and load)" data={series} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 1600]} digits={0} />
-          <div className="muted small">Cooling: {lab.hasFan ? 'heatsink + fan' : 'heatsink only, no fan'} · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, clock capped ≥ 80 °C</div>
+          <div className="muted small">Assumed stable: within ±{MAX_SWING} °C of {lab.baseTemp} °C · Cooling: {lab.hasFan ? 'heatsink + fan' : 'heatsink only, no fan'} · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, clock capped ≥ 80 °C</div>
           <Edit>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
               <label className="field">Base temperature (°C)<input type="number" value={lab.baseTemp} onChange={(e) => set('baseTemp', num(e.target.value, lab.baseTemp))} /></label>
-              <label className="field">Fluctuation ± (°C)<input type="number" min={0} value={lab.swing} onChange={(e) => set('swing', Math.max(0, num(e.target.value, lab.swing)))} /></label>
+              <label className="field">Fluctuation ± (°C, at most {MAX_SWING})<input type="number" min={0} max={MAX_SWING} step={0.1} value={lab.swing} onChange={(e) => set('swing', Math.min(MAX_SWING, Math.max(0, num(e.target.value, lab.swing))))} /></label>
               <label className="field">Period (s)<input type="number" min={2} value={lab.periodS} onChange={(e) => set('periodS', Math.max(2, num(e.target.value, lab.periodS)))} /></label>
               <label className="field">CPU load (%)<input type="number" min={0} max={100} value={lab.cpuLoad} onChange={(e) => set('cpuLoad', Math.min(100, Math.max(0, num(e.target.value, lab.cpuLoad))))} /></label>
               <label className="field">Hostname<input type="text" value={lab.host} onChange={(e) => set('host', e.target.value)} /></label>
