@@ -152,8 +152,8 @@ const SOURCES: Record<string, string> = {
 async function main(): Promise<void> {
   const pi = new RealPi();
   const client = mqtt.connect(URL_, {
-    username: arg('user'),
-    password: arg('password'),
+    username: arg('user') || undefined,
+    password: arg('password') || undefined,
     reconnectPeriod: 3000,
     clientId: `pi-${ID}-${Math.random().toString(16).slice(2, 8)}`,
   });
