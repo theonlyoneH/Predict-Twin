@@ -457,7 +457,15 @@ export function PiLabPage() {
     { key: 'cpu_load', label: 'CPU load', unit: '%', digits: 0 },
     { key: 'cpu_freq', label: 'CPU clock', unit: 'MHz', digits: 0 },
   ];
-  const parts = useMemo(() => buildParts({ twin: 'pi', sensors, values, health: null, scored: false, spec: null }), [temp, load, freq]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parts = useMemo(
+    () =>
+      buildParts({ twin: 'pi', sensors, values, health: null, scored: false, spec: null }).map((p) =>
+        p.id === 'cooling' && !hasFan
+          ? { ...p, name: 'Heatsink (no fan)', what: 'Passive heatsink only: the Pi runs hotter for the same load and leans on throttling above 80 °C.' }
+          : p,
+      ),
+    [temp, load, freq, hasFan], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const level = piTempLevel(temp);
   const host = st?.host ?? null;
   const flags = st ? [st.under_voltage && 'under-voltage', st.throttled && 'throttled', st.freq_capped && 'clock capped', st.soft_temp_limit && 'soft temp limit'].filter(Boolean) : [];
