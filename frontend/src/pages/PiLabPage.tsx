@@ -56,6 +56,8 @@ interface View {
   state: PiState | null;
   stateAt: string | null;
   samples: Sample[];
+  baseline: { recording: boolean; since: string | null; rows: number; minRows: number; tempRange: [number, number] | null; loadRange: [number, number] | null };
+  model: { name: string; version: string; rows: number; trainedAt: string } | null;
 }
 interface ScoreOut {
   status: string;
@@ -251,7 +253,7 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
 }
 
 /** Model score of the MQTT samples (POST /api/pi-lab/score every 5 s). */
-function ScorePanel({ samples }: { samples: Sample[] }) {
+function ScorePanel({ samples, own }: { samples: Sample[]; own: View['model'] }) {
   const { machines } = useFleet();
   const pi = (machines ?? []).find((m) => m.profile === 'raspberry-pi-4b') ?? null;
   const [out, setOut] = useState<ScoreOut | null>(null);
@@ -277,7 +279,8 @@ function ScorePanel({ samples }: { samples: Sample[] }) {
     return () => {
       alive = false;
     };
-  }, [tick, pi?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tick, pi?.name, own?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  const modelName = own?.name ?? pi?.name ?? 'Raspberry Pi';
 
   const rows = (out?.results ?? []).filter((r) => !r.warmup);
   const data = rows.map((r) => ({ label: hhmmss(r.ts), health: r.health_pct, risk: r.failure_risk * 100, anomaly: r.anomaly_score, excess: r.deviation_sigma?.temp_excess ?? null }));
@@ -285,7 +288,7 @@ function ScorePanel({ samples }: { samples: Sample[] }) {
   const drivers = last?.contributions ? Object.entries(last.contributions).sort((a, b) => b[1] - a[1]).slice(0, 5) : [];
 
   return (
-    <Section title="Model score" tag={<Pill>Isolation Forest · {pi?.name ?? 'Pi'} model{out?.model_version ? ` ${out.model_version}` : ''}</Pill>}>
+    <Section title="Model score" tag={<Pill color={own ? 'var(--good)' : 'var(--warning)'}>Isolation Forest · {modelName}{out?.model_version ? ` · ${out.model_version}` : ''}</Pill>}>
       {samples.length < 5 ? (
         <div className="muted small">Waiting for CPU temperature, load and clock over MQTT (a state topic, or one topic for each).</div>
       ) : err ? (
@@ -323,11 +326,76 @@ function ScorePanel({ samples }: { samples: Sample[] }) {
             </div>
           )}
           <div className="muted small">
-            The last {Math.min(samples.length, 600)} MQTT samples, scored every 5 s by the {pi?.name ?? 'Raspberry Pi'} model. It knows how hot that Pi runs for its load, so train it on the
-            Pi you publish from for a fair score.
+            The last {Math.min(samples.length, 600)} MQTT samples, scored every 5 s by the {modelName} model.{' '}
+            {own ? 'Trained on this Pi as it runs (no fan), so “normal” means this Pi.' : `${modelName} was trained on another Pi; train this Pi's own model below for a fair score.`}
           </div>
         </>
       )}
+    </Section>
+  );
+}
+
+/** Record this Pi's normal running over MQTT and train its own model (no fan = its normal). */
+function OwnModelCard({ view, onSaved }: { view: View | null; onSaved: (v: View) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const b = view?.baseline;
+  const own = view?.model ?? null;
+  const act = async (path: string, body?: object) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      onSaved(await call<View>(path, { method: 'POST', body: JSON.stringify(body ?? {}) }));
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const rows = b?.rows ?? 0;
+  const goal = 1800; // 30 min
+  const live = view?.status === 'connected' && (view?.samples.length ?? 0) > 0;
+  return (
+    <Section
+      title="This Pi's model"
+      tag={own ? <Pill color="var(--good)">{own.name} · {own.version}</Pill> : <Pill color="var(--warning)">not trained on this Pi yet</Pill>}
+      actions={
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {b?.recording ? (
+            <Button size="sm" disabled={busy} onClick={() => void act('/baseline', { action: 'stop' })}>Stop recording</Button>
+          ) : (
+            <Button size="sm" disabled={busy || !live} onClick={() => void act('/baseline', { action: 'start' })}>{rows ? 'Resume recording' : 'Start recording'}</Button>
+          )}
+          <Button size="sm" variant="ghost" disabled={busy || !rows} onClick={() => void act('/baseline', { action: 'clear' })}>Clear</Button>
+          <Button size="sm" variant="primary" disabled={busy || rows < (b?.minRows ?? 300)} onClick={() => void act('/train')}>
+            {busy ? 'Working…' : own ? 'Retrain on recording' : 'Train on this Pi'}
+          </Button>
+        </div>
+      }
+    >
+      <div className="small">
+        The model learns how hot <strong>this</strong> Pi runs at each load. Without a fan it runs hotter, so record it as you will use it (no fan, same case) while it goes
+        through every load: on the Pi run <code>./baseline.sh</code> (stress-ng at 0/25/50/75/100 %, about 1 h; <code>MINUTES=3 ROUNDS=1 ./baseline.sh</code> for 15 min).
+      </div>
+      <div style={{ display: 'grid', gap: 4 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+          <span>
+            {b?.recording ? <span style={{ color: 'var(--critical)', fontWeight: 700 }}>● recording</span> : 'Recorded'} · {rows} samples ({Math.floor(rows / 60)} min)
+          </span>
+          <span className="muted">min {b?.minRows ?? 300} · aim for {goal / 60}+ min</span>
+        </div>
+        <span style={{ height: 8, background: 'var(--surface-3)', borderRadius: 4 }}>
+          <span style={{ display: 'block', height: 8, width: `${Math.min(100, (rows / goal) * 100)}%`, background: rows >= (b?.minRows ?? 300) ? 'var(--good)' : 'var(--warning)', borderRadius: 4 }} />
+        </span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+        <Tile k="Temperature range" v={b?.tempRange ? `${b.tempRange[0].toFixed(1)} – ${b.tempRange[1].toFixed(1)} °C` : '—'} />
+        <Tile k="Load range" v={b?.loadRange ? `${b.loadRange[0].toFixed(0)} – ${b.loadRange[1].toFixed(0)} %` : '—'} color={b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 ? 'var(--warning)' : undefined} />
+        <Tile k="Trained" v={own ? `${new Date(own.trainedAt).toLocaleString()}${own.rows ? ` · ${own.rows} samples` : ''}` : '—'} />
+      </div>
+      {b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 && <div className="small" style={{ color: 'var(--warning)' }}>The recording covers only a narrow load range; run baseline.sh so the model sees low and high load.</div>}
+      {!live && !rows && <div className="muted small">Connect to the broker and wait for the Pi's readings first.</div>}
+      {err && <div className="small" style={{ color: 'var(--critical)' }}>{err}</div>}
     </Section>
   );
 }
@@ -427,7 +495,11 @@ export function PiLabPage() {
       </div>
 
       <div style={{ marginTop: 16 }}>
-        <ScorePanel samples={samples} />
+        <ScorePanel samples={samples} own={view?.model ?? null} />
+      </div>
+
+      <div style={{ marginTop: 16 }}>
+        <OwnModelCard view={view} onSaved={setView} />
       </div>
 
       {st && (

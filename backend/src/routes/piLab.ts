@@ -4,6 +4,11 @@
  *   GET  /api/pi-lab/mqtt    connection status, topics with their last message, latest Pi state, recent samples
  *   PUT  /api/pi-lab/mqtt    { url, username?, password?, topics: [{ topic, role }] }  (re)connect; url '' disconnects
  *   POST /api/pi-lab/score   { machine?, readings: [{ ts, cpu_temp, cpu_load, cpu_freq, load_1m?, load_5m? }] }
+ *   POST /api/pi-lab/baseline { action: 'start' | 'stop' | 'clear' }   record healthy samples from MQTT (up to 2 h)
+ *   POST /api/pi-lab/train    train this Pi's own model on the recorded baseline (scorer /train, saved as PILAB-<host>)
+ *
+ * Own model: the fleet's Pi model may have been trained on another Pi (with a fan). Recording this Pi's normal
+ * running (e.g. pi-agent/baseline.sh, no fan, case as used) and training on it makes "normal" mean *this* Pi.
  *
  * Topic roles:
  *   state     JSON from pi-agent's publisher (npm run mqtt): cpu_temp, cpu_load, cpu_freq, load_1m, ifaces, usb, procs, …
@@ -20,7 +25,10 @@ import { wrap } from './util';
 const PROFILE = 'raspberry-pi-4b';
 const FEATURES = ['cpu_temp', 'load_1m', 'load_5m', 'cpu_load', 'cpu_freq'];
 const MAX_ROWS = 2000;
-const MAX_SAMPLES = 900; // 15 min at 1 Hz
+const MAX_SAMPLES = 900; // 15 min at 1 Hz (sent to the page)
+const MAX_BASELINE = 7200; // 2 h at 1 Hz
+const MIN_TRAIN = 300; // the scorer's minimum
+const RESIDUAL = { target: 'cpu_temp', inputs: ['load_1m', 'load_5m', 'cpu_load', 'cpu_freq'], name: 'temp_excess' };
 const ROLES = ['state', 'cpu_temp', 'cpu_load', 'cpu_freq', 'display'] as const;
 type Role = (typeof ROLES)[number];
 
@@ -65,6 +73,11 @@ class PiLabMqtt {
   stateAt: string | null = null;
   private latest: Partial<Record<'cpu_temp' | 'cpu_load' | 'cpu_freq' | 'load_1m' | 'load_5m', { v: number; at: number }>> = {};
   samples: Sample[] = [];
+  baseline: Sample[] = [];
+  recording = false;
+  recordingSince: string | null = null;
+  /** This Pi's own model in the scorer (PILAB-<host>), once trained. */
+  model: { name: string; version: string; rows: number; trainedAt: string; report: unknown } | null = null;
   private timer: NodeJS.Timeout | null = null;
 
   constructor() {
@@ -154,8 +167,13 @@ class PiLabMqtt {
     const load = fresh('cpu_load');
     const freq = fresh('cpu_freq');
     if (temp == null || load == null || freq == null) return;
-    this.samples.push({ ts: new Date(now).toISOString(), cpu_temp: temp, cpu_load: load, cpu_freq: freq, load_1m: fresh('load_1m'), load_5m: fresh('load_5m') });
+    const row = { ts: new Date(now).toISOString(), cpu_temp: temp, cpu_load: load, cpu_freq: freq, load_1m: fresh('load_1m'), load_5m: fresh('load_5m') };
+    this.samples.push(row);
     if (this.samples.length > MAX_SAMPLES) this.samples.splice(0, this.samples.length - MAX_SAMPLES);
+    if (this.recording) {
+      this.baseline.push(row);
+      if (this.baseline.length > MAX_BASELINE) this.baseline.splice(0, this.baseline.length - MAX_BASELINE);
+    }
   }
 
   view() {
@@ -170,14 +188,35 @@ class PiLabMqtt {
       state: this.state,
       stateAt: this.stateAt,
       samples: this.samples,
+      baseline: {
+        recording: this.recording,
+        since: this.recordingSince,
+        rows: this.baseline.length,
+        minRows: MIN_TRAIN,
+        tempRange: this.baseline.length ? [Math.min(...this.baseline.map((b) => b.cpu_temp)), Math.max(...this.baseline.map((b) => b.cpu_temp))] : null,
+        loadRange: this.baseline.length ? [Math.min(...this.baseline.map((b) => b.cpu_load)), Math.max(...this.baseline.map((b) => b.cpu_load))] : null,
+      },
+      model: this.model,
     };
   }
 }
 
 const lab = new PiLabMqtt();
 
+/** After a backend restart: take back this Pi's own model if the scorer has one (newest PILAB-*). */
+async function discoverModel(): Promise<void> {
+  try {
+    const h = (await (await fetch(`${config.scorerUrl}/health`)).json()) as { models?: { path: string; version: string; trained_at: string }[] };
+    const own = (h.models ?? []).filter((m) => /^PILAB-.*\.joblib$/.test(m.path)).sort((a, b) => b.trained_at.localeCompare(a.trained_at))[0];
+    if (own && !lab.model) lab.model = { name: own.path.replace(/\.joblib$/, ''), version: own.version, rows: 0, trainedAt: own.trained_at, report: null };
+  } catch {
+    /* scorer not up yet: scoring falls back to the fleet's Pi model */
+  }
+}
+
 export function piLabRouter(): Router {
   const r = express.Router();
+  void discoverModel();
 
   r.get('/mqtt', (_req, res) => res.json(lab.view()));
 
@@ -213,6 +252,69 @@ export function piLabRouter(): Router {
   );
 
   r.post(
+    '/baseline',
+    wrap(async (req, res) => {
+      const action = (req.body as { action?: unknown } | undefined)?.action;
+      if (action === 'start') {
+        lab.recording = true;
+        lab.recordingSince ??= new Date().toISOString();
+      } else if (action === 'stop') lab.recording = false;
+      else if (action === 'clear') {
+        lab.recording = false;
+        lab.recordingSince = null;
+        lab.baseline = [];
+      } else {
+        res.status(400).json({ error: "action: 'start', 'stop' or 'clear'" });
+        return;
+      }
+      res.json(lab.view());
+    }),
+  );
+
+  r.post(
+    '/train',
+    wrap(async (_req, res) => {
+      const rows = lab.baseline;
+      if (rows.length < MIN_TRAIN) {
+        res.status(400).json({ error: `only ${rows.length} baseline samples; record at least ${MIN_TRAIN} (5 minutes), ideally 30-60 minutes across all loads` });
+        return;
+      }
+      const host = String((lab.state?.host as string | undefined) ?? 'pi').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 30) || 'pi';
+      const name = `PILAB-${host}`;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 120_000);
+      try {
+        const out = await fetch(`${config.scorerUrl}/train`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            machine: name,
+            features: FEATURES,
+            residual: RESIDUAL,
+            readings: rows.map((r) => {
+              const la = (r.cpu_load / 100) * 4;
+              return { ts: r.ts, cpu_temp: r.cpu_temp, cpu_load: r.cpu_load, cpu_freq: r.cpu_freq, load_1m: r.load_1m ?? la, load_5m: r.load_5m ?? la };
+            }),
+          }),
+          signal: ctrl.signal,
+        });
+        const json = (await out.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!out.ok) {
+          res.status(502).json({ error: `training failed: ${JSON.stringify(json.detail ?? json)}` });
+          return;
+        }
+        lab.recording = false;
+        lab.model = { name, version: String(json.model_version ?? ''), rows: rows.length, trainedAt: new Date().toISOString(), report: json.report ?? null };
+        res.json(lab.view());
+      } catch (err) {
+        res.status(503).json({ error: `scorer unreachable: ${(err as Error).message}` });
+      } finally {
+        clearTimeout(t);
+      }
+    }),
+  );
+
+  r.post(
     '/score',
     wrap(async (req, res) => {
       const body = (req.body ?? {}) as { machine?: unknown; readings?: unknown };
@@ -235,7 +337,7 @@ export function piLabRouter(): Router {
         const la = (load / 100) * 4;
         readings.push({ ts, cpu_temp: temp, cpu_load: load, cpu_freq: freq, load_1m: finite(row.load_1m) ?? la, load_5m: finite(row.load_5m) ?? la });
       }
-      const machine = typeof body.machine === 'string' && body.machine.length <= 100 ? body.machine : undefined;
+      const machine = lab.model?.name ?? (typeof body.machine === 'string' && body.machine.length <= 100 ? body.machine : undefined);
 
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 15_000);
