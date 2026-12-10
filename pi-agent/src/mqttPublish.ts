@@ -28,6 +28,14 @@ const ID = arg('id', os.hostname())!;
 const PREFIX = arg('prefix', 'pi')!;
 const INTERVAL = Math.max(250, Number(arg('interval', '1000')));
 const BASE = `${PREFIX}/${ID}`;
+/** "Raspberry Pi 4 Model B Rev 1.4" (null off a Pi). */
+const BOARD = (() => {
+  try {
+    return readFileSync('/proc/device-tree/model', 'utf8').replace(/\0/g, '').trim() || null;
+  } catch {
+    return null;
+  }
+})();
 
 const read = (p: string): string | null => {
   try {
@@ -134,6 +142,7 @@ async function main(): Promise<void> {
     reconnectPeriod: 3000,
     clientId: `pi-${ID}-${Math.random().toString(16).slice(2, 8)}`,
   });
+  if (!BOARD?.startsWith('Raspberry Pi 4')) console.warn(`[mqtt] board is ${BOARD ?? 'unknown'}, not a Raspberry Pi 4: the page will flag it`);
   client.on('connect', () => console.log(`[mqtt] connected to ${URL_}, publishing ${BASE}/state every ${INTERVAL} ms`));
   client.on('error', (e) => console.error('[mqtt]', e.message));
 
@@ -145,6 +154,7 @@ async function main(): Promise<void> {
     if (n++ % 5 === 0) top = await procs(); // processes every ~5 ticks
     const state = {
       host: ID,
+      board: BOARD,
       ts: new Date().toISOString(),
       cpu_temp: num(m.cpuTemp),
       cpu_load: num(m.cpuLoad),

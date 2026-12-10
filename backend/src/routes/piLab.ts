@@ -15,6 +15,8 @@
  *   cpu_temp | cpu_load | cpu_freq   one number per message (plain "61.2" or {"value": 61.2})
  *   display   shown on the page only
  * Wildcards (+, #) are allowed. A sample (one row for the model) is taken every second from the latest values.
+ * One Pi only: the first host that sends a state message is locked in until the next (re)connect; state from other
+ * hosts is ignored, and so are number topics whose path names an ignored host.
  * Config is kept in memory (PI_LAB_MQTT_URL / PI_LAB_MQTT_TOPIC give a start-up default). Nothing is stored in the DB.
  */
 import express, { type Router } from 'express';
@@ -63,7 +65,7 @@ function numberFrom(payload: string): number | null {
   return null;
 }
 
-class PiLabMqtt {
+export class PiLabMqtt {
   cfg: MqttCfg = { url: '', username: '', password: '', topics: [] };
   private client: MqttClient | null = null;
   status: 'off' | 'connecting' | 'connected' | 'error' = 'off';
@@ -73,6 +75,9 @@ class PiLabMqtt {
   stateAt: string | null = null;
   private latest: Partial<Record<'cpu_temp' | 'cpu_load' | 'cpu_freq' | 'load_1m' | 'load_5m', { v: number; at: number }>> = {};
   samples: Sample[] = [];
+  /** The one Pi this page follows (host from its state messages). */
+  lockedHost: string | null = null;
+  ignoredHosts = new Set<string>();
   baseline: Sample[] = [];
   recording = false;
   recordingSince: string | null = null;
@@ -91,6 +96,8 @@ class PiLabMqtt {
     this.seen.clear();
     this.state = null;
     this.stateAt = null;
+    this.lockedHost = null;
+    this.ignoredHosts.clear();
     this.latest = {};
     this.samples = [];
     if (!cfg.url) return;
@@ -132,22 +139,32 @@ class PiLabMqtt {
     const at = new Date();
     for (const t of this.cfg.topics) {
       if (!topicMatches(t.topic, topic)) continue;
+      let parsed: Record<string, unknown> | null = null;
+      if (t.role === 'state') {
+        try {
+          const j = JSON.parse(payload) as unknown;
+          if (j && typeof j === 'object' && !Array.isArray(j)) parsed = j as Record<string, unknown>;
+        } catch {
+          /* not JSON: shown as received */
+        }
+        const host = typeof parsed?.host === 'string' && parsed.host ? parsed.host : topic;
+        if (parsed && this.lockedHost == null) this.lockedHost = host;
+        if (parsed && host !== this.lockedHost) {
+          this.ignoredHosts.add(host);
+          continue;
+        }
+      } else if (topic.split('/').some((seg) => this.ignoredHosts.has(seg))) continue;
       const key = `${t.role}|${topic}`;
       const prev = this.seen.get(key);
       this.seen.set(key, { topic, role: t.role, payload: payload.slice(0, 2000), at: at.toISOString(), count: (prev?.count ?? 0) + 1 });
       if (t.role === 'state') {
-        try {
-          const j = JSON.parse(payload) as Record<string, unknown>;
-          if (j && typeof j === 'object') {
-            this.state = j;
-            this.stateAt = at.toISOString();
-            for (const k of ['cpu_temp', 'cpu_load', 'cpu_freq', 'load_1m', 'load_5m'] as const) {
-              const v = finite(j[k]);
-              if (v != null) this.latest[k] = { v, at: at.getTime() };
-            }
+        if (parsed) {
+          this.state = parsed;
+          this.stateAt = at.toISOString();
+          for (const k of ['cpu_temp', 'cpu_load', 'cpu_freq', 'load_1m', 'load_5m'] as const) {
+            const v = finite(parsed[k]);
+            if (v != null) this.latest[k] = { v, at: at.getTime() };
           }
-        } catch {
-          /* not JSON: shown as received */
         }
       } else if (t.role !== 'display') {
         const v = numberFrom(payload);
@@ -182,6 +199,8 @@ class PiLabMqtt {
       username: this.cfg.username,
       hasPassword: !!this.cfg.password,
       topics: this.cfg.topics,
+      lockedHost: this.lockedHost,
+      ignoredHosts: [...this.ignoredHosts],
       status: this.status,
       error: this.error,
       seen: [...this.seen.values()].sort((a, b) => a.topic.localeCompare(b.topic)),

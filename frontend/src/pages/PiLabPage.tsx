@@ -30,6 +30,7 @@ interface UsbDev { port: string; bus: number | null; vendor: string | null; prod
 interface Proc { pid: number; user: string; cpu: number; mem: number; cmd: string }
 interface PiState {
   host?: string;
+  board?: string | null;
   cpu_temp?: number | null;
   cpu_load?: number | null;
   cpu_freq?: number | null;
@@ -50,6 +51,8 @@ interface View {
   username: string;
   hasPassword: boolean;
   topics: TopicCfg[];
+  lockedHost: string | null;
+  ignoredHosts: string[];
   status: 'off' | 'connecting' | 'connected' | 'error';
   error: string | null;
   seen: Seen[];
@@ -158,7 +161,7 @@ function Mini({ title, data, dataKey, unit, color, domain, refs = [], area = fal
 
 /** Broker + topics. Saving (re)connects the backend's MQTT client. */
 function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: View) => void }) {
-  const [url, setUrl] = useState('mqtt://host.docker.internal:1883');
+  const [url, setUrl] = useState('mqtt://pi-lab-mqtt:1883');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [topics, setTopics] = useState<TopicCfg[]>([{ topic: 'pi/+/state', role: 'state' }]);
@@ -243,6 +246,13 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
         <Button size="sm" onClick={() => setTopics((ts) => [...ts, { topic: '', role: 'display' }])}>Add topic</Button>
         <span className="muted small">Changes apply on “{status === 'off' ? 'Connect' : 'Save & reconnect'}”.</span>
       </div>
+      {view?.lockedHost && (
+        <div className="small">
+          Following one Pi: <strong>{view.lockedHost}</strong>
+          {view.ignoredHosts.length > 0 && <span style={{ color: 'var(--warning)' }}> · ignoring {view.ignoredHosts.join(', ')}</span>}
+          <span className="muted"> (reconnect to follow a different Pi)</span>
+        </div>
+      )}
       {(err || view?.error) && <div className="small" style={{ color: 'var(--critical)' }}>{err ?? view?.error}</div>}
       <div className="muted small">
         On the Pi: <code>npm --prefix pi-agent run mqtt -- --url mqtt://&lt;this-laptop-ip&gt;:1883</code> publishes <code>pi/&lt;hostname&gt;/state</code> (JSON) and{' '}
@@ -454,8 +464,13 @@ export function PiLabPage() {
 
   return (
     <>
-      <PageHeader title={`Pi lab${host ? ` · ${host}` : ''}`} subtitle="Raspberry Pi 4B over MQTT, scored by the Isolation Forest model" />
+      <PageHeader title={`Pi lab${host ? ` · ${host}` : ''}`} subtitle={`${st?.board ?? 'Raspberry Pi 4B'} over MQTT, scored by the Isolation Forest model`} />
       {err && <div className="card small" style={{ color: 'var(--critical)', marginBottom: 16 }}>Backend: {err}</div>}
+      {st && !st.board?.startsWith('Raspberry Pi 4') && (
+        <div className="card small" style={{ color: 'var(--warning)', marginBottom: 16 }}>
+          The publisher reports board “{st.board ?? 'unknown'}”, not a Raspberry Pi 4. This page and its model are for a Raspberry Pi 4B.
+        </div>
+      )}
 
       <ConnectionCard view={view} onSaved={setView} />
 
