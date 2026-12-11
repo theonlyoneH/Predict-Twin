@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Healthy baseline for the load-aware model: run the CPU at 0/25/50/75/100 % load
 # so the model learns how hot this Pi normally runs at each load.
-# Keep the fan on and the case as it will be used. ~1 h with the defaults.
+# Run the Pi exactly as it will be used (with or without a fan, same case): that becomes "normal". ~1 h with the defaults.
 #   ./baseline.sh            # 6 min per level, 2 rounds
 #   MINUTES=3 ROUNDS=1 ./baseline.sh
 set -euo pipefail

@@ -443,6 +443,7 @@ export const PI_SOC: [number, number] = P(26, 31);
 export function PiModel() {
   const c = useTwin();
   const fanOn = c.knobs.fanOk !== false && c.values.soft_temp_limit !== 1;
+  const noFan = c.knobs.noFan === true; // bare heatsink, no fan fitted
   const board = useBoardGeometry();
   const silk = useMemo(
     () =>
@@ -521,6 +522,7 @@ export function PiModel() {
         {Array.from({ length: 8 }, (_, i) => (
           <Box key={i} id="cooling" size={[1.5, 0.5, 0.06]} position={[sx, Y0 + 0.45, sz - 0.68 + i * 0.194]} color="#9aa3af" metalness={0.8} roughness={0.35} />
         ))}
+        {!noFan && (
         <group position={[sx, Y0 + 1.0, sz]}>
           <RoundedBox args={[2.5, 0.6, 2.5]} radius={0.12} smoothness={3} castShadow>
             <SMat id="cooling" color="#1d2025" />
@@ -556,8 +558,9 @@ export function PiModel() {
             <meshStandardMaterial color="#d22" />
           </mesh>
         </group>
+        )}
       </Part>
-      <TempChip at={[sx, Y0 + 2.05, sz]} />
+      <TempChip at={[sx, Y0 + (noFan ? 1.2 : 2.05), sz]} />
 
       {/* right edge: Gigabit Ethernet, USB 3.0 (blue), USB 2.0 (black) */}
       <Ethernet />
