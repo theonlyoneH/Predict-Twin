@@ -124,6 +124,305 @@ A **digital twin** is a live virtual copy of a physical machine. In Predict-Twin
 `alerts` · `machine_events` (timeline: resets, mode changes, connection changes, model trained, alerts) · `users` ·
 `retention_runs` · `sensor_readings` (Phase 1 legacy).
 
+### 4.4 Design principles
+
+1. **Sensor-agnostic core.** Nothing in the backend is written for "a motor" or "a Pi". A machine is a row in
+   `machines`, its sensors are rows in `machine_sensors` (key, unit, address, limits, model use, twin part), and the
+   connection it is read from is a row in `connections`. A new machine type is a JSON template (profile), not code.
+2. **One pipeline for every source.** OPC UA subscriptions, Modbus polling and IoT Core polling all produce the same
+   "sample" events; from the merger onwards every machine is handled identically.
+3. **Learn from healthy data only.** Plants rarely have failure examples; every model is fitted on normal running.
+4. **Pure logic, thin I/O.** The merger, the alert state machine, the Modbus/IO-Link decoders, the ring buffer and
+   the RUL maths are pure functions/classes without database or network access, so they are unit-tested directly;
+   thin service layers wrap them with the database, the WebSocket and HTTP.
+5. **Never block the data path.** Database writes are batched, scoring is asynchronous with its own buffer,
+   notifications are fire-and-forget; a slow or dead component (DB, scorer, SMTP) degrades one feature, never the
+   ingest of readings.
+6. **Recover by itself.** Every external link (OPC UA session, Modbus socket, scorer, database, browser WebSocket)
+   reconnects with back-off; open alerts and history are reloaded from the database after a restart.
+7. **Separate services by runtime.** TypeScript where the industrial libraries are (node-opcua, Modbus), Python
+   where the data-science libraries are (scikit-learn), a separate GPU process for 3D generation; they talk over HTTP.
+
+### 4.5 Deployment topology and ports
+
+**Local development** (`npm run dev`, one terminal, `scripts/dev.mjs` runs everything with `concurrently`):
+
+| Process | Port | Started by |
+|---|---|---|
+| Motor-pump simulator (M1) | OPC UA 4840 | `npm --prefix simulator run dev` |
+| Simulated Raspberry Pi agent (PI1) | OPC UA 4842 | `npm --prefix pi-agent run simulate` |
+| Device emulator (PCB1, LASER1, LEVEL1) | OPC UA 4843 | `npm --prefix simulator run sim:devices` |
+| Backend (REST + WebSocket) | HTTP 4000 | `npm --prefix backend run dev` |
+| AI scorer (FastAPI) | HTTP 8000 | `npm run scorer` |
+| Frontend (Vite dev server, proxies `/api` and `/ws` to :4000) | HTTP 5173 | `npm --prefix frontend run dev` |
+| twin-gen (only if installed) | HTTP 8100 | `node twin-gen/run.mjs` |
+| PostgreSQL (Docker container `predict-twin-db`) | 5432 (or 5433) | `npm run db` |
+
+**Docker stack** (`npm run stack` = `docker-compose.yml` + `docker-compose.app.yml`):
+
+```
+ Browser ──HTTPS :8443──▶ frontend (nginx)  ── serves the built React app
+ (HTTP :8080 redirects)        │  /api/*  and  /ws  are proxied (same origin, so the cookie just works)
+                               ▼
+                         backend :4000 ──────────▶ db (PostgreSQL 16, volume pgdata)
+                          │   │   │  └──HTTP────▶ scorer :8000 (volume models)
+                          │   │   └──OPC UA─────▶ simulator :4840 (M1)
+                          │   └──────OPC UA─────▶ devices :4843 (PCB1, LASER1, LEVEL1)
+                          └──────────OPC UA─────▶ pi :4842 (simulated PI1)
+                         backend ──HTTP──▶ host.docker.internal:8100  (twin-gen runs on the host, needs the GPU)
+ setup (one-shot container): runs scripts/setup-demo.mjs against the backend, then exits
+```
+
+Volumes keep state across rebuilds: `pgdata` (database), `models` (trained models), `twins` (uploaded and generated
+3D models), `certs` (HTTPS certificate), `pki-simulator`, `pki-devices`, `pki-pi`, `pki-backend` (OPC UA
+certificates and trust lists). Only nginx (8080/8443) and the API (4000, for scripts) are published, and by default
+only on 127.0.0.1. nginx makes a self-signed certificate on first start (`frontend/docker/10-tls-cert.sh`).
+
+### 4.6 The life of one sensor reading (end to end)
+
+What happens between a sensor changing on the machine and the 3D part turning amber in the browser:
+
+| Step | Where | What happens | Timing |
+|---|---|---|---|
+| 1 | Machine / simulator | The value changes on the device (e.g. `LEVEL1.Echo` drops because the face is wet) | every 1 s (`TICK_MS`) |
+| 2 | Driver (`devices/opcua.ts`) | The OPC UA **subscription** gets a data-change notification for that monitored item (sampling ≈ tick, queue 10, oldest discarded). Modbus/IoT Core drivers instead **poll** all sensors of the connection at once and stamp them with one timestamp | push / poll interval |
+| 3 | FleetManager | Maps the node / register to `(machineId, sensorKey)`, converts it (scale, offset, bit field), attaches an OPC UA quality (good / uncertain / bad) and emits a `sample` | immediate |
+| 4 | Merger (`merge.ts`) | Collects samples into a bucket per (machine, second). When **all** sensors of that machine for that second have arrived, it emits one **row**; if some are still missing after **2.5 s**, it emits the row anyway, forward-fills the missing values from the last known ones and marks quality ≥ 1 (uncertain) | ≤ 2.5 s |
+| 5a | Ingestor (`ingest.ts`) | Buffers rows and writes them with **one bulk INSERT** into `readings` every 1.5 s (`ON CONFLICT DO NOTHING`); if the DB is down the batch goes back on the buffer (capped) | every 1.5 s |
+| 5b | WebSocket (`ws.ts`) | Broadcasts `{type: 'reading', machineId, data}` to every browser | immediate |
+| 5c | Alert service | Feeds the row to the **plant-limit and flag rules** of that machine (state machine with hysteresis) | immediate |
+| 5d | Ring buffer | Appends the row to the machine's in-memory buffer (last 300 s) | immediate |
+| 6 | Scoring worker (`scoring/worker.ts`) | Every **5 s**, for each available machine with ≥ 30 buffered rows, sends its window to the scorer, 25 machines per batch request, 2 requests in flight | every 5 s |
+| 7 | Scorer (`ml/service/app.py`) | Loads the machine's model, computes health, risk, early warning, contributions, σ per sensor and RUL for every row of the window | ~10-200 ms |
+| 8 | Scoring worker | Keeps only results newer than the last stored one and past the 30 s smoothing warm-up; bulk-inserts them into `health_scores`, adds them to the 10-minute `health_history` bucket, broadcasts the newest as `{type: 'health', …}` | immediate |
+| 9 | Alert service | Feeds the health result to the **AI rules** (early warning, health low/critical, risk high); a rule that holds long enough raises an alert: row in `alerts`, `{type: 'alert'}` over WebSocket, webhook / email / SMS | 5-10 s hold |
+| 10 | Browser (`live.ts`, hooks) | One shared WebSocket; each hook keeps only messages for its machine(s), updates gauges and charts | immediate |
+| 11 | 3D twin (`twin3d/parts.ts`) | `buildParts()` turns the σ deviations, plant limits and flags into a level per part (good / warning / critical); every mesh of that part re-tints and critical parts pulse red | next animation frame |
+
+So a sensor change is on screen within ~1-3 s, and the AI's view of it within ~5-10 s.
+
+### 4.7 Data acquisition layer in detail
+
+- **FleetManager** (`devices/manager.ts`) reads the enabled machines and their connections from the database and
+  creates **one driver per connection**, not per machine, so the 3 machines on the device emulator share one OPC UA
+  session. `reload()` re-reads the database and reconfigures drivers live: adding, editing or deleting a machine in
+  the UI takes effect without a restart. It tracks a status per machine (connected, available, last reading, mode,
+  wear, simulation knobs) and emits `reading`, `status`, `reset` and `config` events.
+- **OPC UA driver** (`devices/opcua.ts`): node-opcua client, session kept alive, reconnect with back-off 1-10 s
+  forever. Security per connection: None / Sign / SignAndEncrypt with Basic256Sha256, Aes128_Sha256_RsaOaep or
+  Aes256_Sha256_RsaPss, anonymous or user name + password. One subscription with a monitored item per sensor. For
+  simulated machines it also reads and writes the `Sim.*` knobs (fault switches) and the pump's Mode / SpeedFactor /
+  Reset(). A **Browse** function walks the server's address space for the add-machine wizard.
+- **Modbus TCP driver** (`devices/polling.ts`, `modbus-serial`): polls holding / input registers in blocks; values
+  can be int16 / uint16 / int32 / uint32 / float32 over 1-2 registers, plus bit fields (IO-Link process data packed
+  into registers, e.g. an ifm AL1342 master). Decoding is in `devices/decode.ts`.
+- **ifm IoT Core driver**: HTTP POST `getdatamulti` for `/iolinkmaster/port[n]/iolinkdevice/pdin` of all ports in
+  one request (2.5 s timeout), then hex → bit offset / length / sign / scale per sensor (layout from the sensor's IODD).
+- **Availability**: a machine is *available* when its connection is up and it has produced readings recently;
+  `SYS_STALE` fires when a connected machine sends nothing for 10 s.
+
+### 4.8 Storage layer in detail
+
+| Table | Key | Main columns | Written by |
+|---|---|---|---|
+| `connections` | id | name, kind (`opcua` / `modbus` / `iotcore`), config JSONB (endpoint, security, host/port/unit, poll ms), enabled | UI (admin) |
+| `machines` | id | name, location, description, profile, twin, twin_spec JSONB, connection_id, simulated, opc_prefix, enabled, last_reset_at | UI, setup script |
+| `machine_sensors` | (machine_id, key) | label, unit, digits, kind (analog / flag), address JSONB, model_feature, limit_op, limit_value, limit_clear, twin_part, sort | UI |
+| `readings` | (machine_id, ts) | values JSONB `{sensorKey: number}`, quality (0/1/2), sim_mode, sim_wear | Ingestor, 1 row per machine per second |
+| `health_scores` | (machine_id, ts) | anomaly_score, if_health, early_warning, md_score, health_pct, failure_risk, contributions JSONB, deviation_sigma JSONB, ttf_real_s, rul_low_s, rul_high_s, rul_source, model_version | Scoring worker |
+| `health_history` | (machine_id, ts) | health_sum, health_min, n per 10-minute bucket (mean = sum / n) | Scoring worker |
+| `alerts` | id | rule_id, severity, status (active / acknowledged / resolved), source (ai / threshold / system), message, value, threshold, raised_at, acknowledged_at/by, resolved_at, resolved_reason (auto / manual / reset); a partial unique index allows only **one open alert per (machine, rule)** | Alert service |
+| `machine_events` | id | kind (reset, mode, speed, connection_lost, connection_restored, model_trained …), detail, ts | Event log |
+| `users` | id (name unique) | role (viewer / operator / admin), password_hash (scrypt), source (env / db), session_version | Auth |
+| `retention_runs` | id | trigger, cut-offs, rows deleted per table, error | Retention job |
+
+- **Why JSONB for readings:** every machine has a different sensor set; one JSONB column per row avoids a column per
+  sensor or a row per value, and a reading row is one insert. Charts read single keys out of it.
+- **Downsampling:** chart queries with `bucket=1m` etc. use PostgreSQL `date_bin` and aggregate in the database, so a
+  week of 1 Hz data comes back as a few hundred points.
+- **Migrations:** `db/migrations/001-012.sql` are applied in order at backend start (`MIGRATE_ON_START`), each once.
+- **Retention (v1.2, off by default):** deletes `readings` / `health_scores` older than `RETENTION_RAW_DAYS` and
+  `health_history` older than `RETENTION_HISTORY_DAYS`, per machine in small batches on the (machine_id, ts) index,
+  under a PostgreSQL advisory lock so two backends never run it at once. Alerts, events, machines and users are never
+  deleted.
+
+### 4.9 Scoring pipeline in detail (backend side)
+
+- **Ring buffer per machine** (`scoring/ringBuffer.ts`): fixed capacity, overwrites the oldest row. Scoring reads
+  from memory, so it never waits for the 1.5 s database flush and never races it.
+- **Schedule:** every `SCORE_INTERVAL_MS` (5 s). Machines need at least `SCORE_MIN_ROWS` (30) rows. The request
+  carries the last `SCORE_WINDOW_S` (300 s) of rows, the machine name and profile, its model features, the speed
+  factor (simulated pumps) and the 10-minute health history since the last reset (for real-speed RUL).
+- **Batching (v1.2):** machines are grouped `SCORE_BATCH` (25) per `POST /score/batch`, with `SCORE_CONCURRENCY`
+  (2) requests in flight; with `SCORE_BATCH=1` it sends single `/score` calls, 4 at a time. The timeout grows with
+  the batch size. Optional `since` makes the scorer return only rows newer than the last stored one.
+- **Storing results:** only rows newer than `lastScoredTs` and past the smoothing warm-up are stored (bulk insert
+  into `health_scores`); the newest is broadcast. `untrained` answers store nothing (the machine is still learning).
+- **Scorer down:** the worker marks the scorer `down`, backs off 5 s → 30 s, never throws, and recovers on its own;
+  `SYS_SCORER_DOWN` fires after 30 s.
+- **Reset:** a machine reset clears its buffer, `lastScoredTs` and health history, so readings from the failed period
+  do not leak into the new healthy period.
+- **Health history** (`scoring/history.ts`): every stored health row also updates a 10-minute bucket (mean, min,
+  count) aligned to 2000-01-01 UTC, kept in memory (30 days per machine) and in `health_history`, and seeded from the
+  database at start-up.
+
+### 4.10 Inside the AI scorer
+
+**Model registry.** For each request the scorer looks for `models/<machine>.joblib` (trained in the app) →
+`models/<machine>_v2.joblib` → for the pump profile the shared `model_v2.joblib` (then v1). Anything else is
+`untrained`. Loaded models are cached and reloaded automatically when the file changes on disk; in Docker, models
+shipped in the image are copied into the `models` volume at start when missing or newer (`service/seed_models.py`).
+
+**Scoring one window** (`predict_twin_ml/scoring.py`, `score_v2`):
+1. Select the model's features; for load-aware models (Pi) compute the **residual** feature first (measured
+   temperature − temperature predicted from load and clock).
+2. **Standardise** with the scaler fitted on healthy data → z per sensor. `|z|` is the **σ deviation** per sensor.
+3. **Isolation Forest** score (−score_samples), 30 s rolling median, mapped linearly so the healthy median = 100 %
+   and the calibration "failed" level = 0 % → **IF-health**; **early warning** = IF-health < 80 %.
+4. **Mahalanobis** d² = zᵀ P z (P = Ledoit-Wolf precision matrix), 30 s rolling median, mapped to **health %**:
+   - pump model: an **isotonic** curve distance → wear fitted on run-to-failure cycles, smoothed into a monotone ramp;
+   - machines trained in the app: an **envelope** mapping: health stays 100 % inside the healthy envelope (99.9th
+     percentile of healthy distance) and falls to 0 % at 3 × that distance.
+5. **Contributions**: each sensor's share of d², `clip(zᵢ·(Pz)ᵢ, 0) / Σ`, smoothed.
+6. **Failure risk**: EWMA (span 60) of (100 − health) + max(0, −slope of health in %/min over 2 min), with a floor of
+   25 % while the early warning is on.
+7. **RUL** (`predict_twin_ml/rul.py`): see section 6.
+
+**Training a machine in the app** (`POST /train`, `fit_unsupervised`): the backend sends the machine's healthy
+readings since its last reset (at least 300 rows; the UI waits for the profile's baseline minutes, e.g. 15 min = 900
+rows). The scorer keeps the last 20 % as a **hold-out**, optionally fits the residual model (polynomial degree 2 +
+ridge), fits the scaler, a 200-tree Isolation Forest and a Ledoit-Wolf covariance, calibrates the IF mapping so the
+healthy 99.9th percentile sits at ~90 % IF-health (safely above the 80 % warning line) and sets the Mahalanobis
+envelope. It then scores the hold-out and reports the 5th percentile and minimum health, samples below 80 % and
+early-warning samples; for a good baseline these are ~100 %, > 95 %, 0 and 0 (LEVEL1: 100 %, 97.7 %, 0, 0). The
+model is written atomically to `models/<machine>.joblib` and picked up by the next scoring call.
+
+### 4.11 Alert subsystem in detail
+
+- **Rules are data** (`alerts/rules.ts`): each rule declares its input (a sensor value, a health field or a system
+  sample), its raise condition and duration, and a separate clear condition and duration (hysteresis). Plant-limit
+  rules are generated per machine from each sensor's `limit_op / limit_value / limit_clear`; the pump's defaults live
+  in `alerts/limits.json`, which the UI and `ml/evaluate.py` read too, so all three use the same numbers.
+- **Pure state machine** (`alerts/engine.ts`): per (machine, rule) it counts how long the raise condition has held
+  (consecutive samples; a gap > 5 s restarts the count) and raises after `raiseForS`; when open it counts the clear
+  condition and resolves after `clearForS`. Values between the two thresholds keep it open. Out-of-order or
+  duplicate samples are ignored.
+- **Service** (`alerts/service.ts`): turns engine events into rows (all DB writes go through one promise chain, so
+  a raise and its resolve can never be written out of order), WebSocket messages and notifications; runs a 1 s timer
+  for system rules; handles acknowledge (records the user), manual resolve and machine reset (resolves all of the
+  machine's alerts with reason `reset`). Open alerts are reloaded at start-up.
+- **Notifications** (`alerts/notify.ts`): webhook (JSON POST, every severity by default), email over SMTP
+  (warning and up), SMS through the Twilio REST API (critical); 15-minute cooldown per (machine, rule); failures are
+  logged and never block alert handling.
+
+### 4.12 Real-time push
+
+- **Server** (`ws.ts`): one WebSocket endpoint `/ws`, checked by the same session as the API on the upgrade request.
+  Every message is broadcast to every client and carries `machineId`. Message types: `reading` (a merged row),
+  `status` (connection / availability / mode / knobs of a machine; all sent once on connect, then only on change),
+  `health` (a scoring result), `alert` (raised / acknowledged / resolved + the alert).
+- **Client** (`frontend/src/live.ts`): one shared socket for the whole app; hooks subscribe and filter by machine.
+  Reconnects with exponential back-off (max 10 s) and tells subscribers on every (re)open so they **backfill over
+  REST** what they missed. The newest status per machine is cached, so a page opened later starts from the right state.
+
+### 4.13 Frontend architecture
+
+- **Stack:** React 18 + TypeScript, Vite, React Router, Recharts for charts, three.js through react-three-fiber and
+  drei for 3D. The 3D code is loaded **lazily** (three.js is large), so the rest of the app starts fast.
+- **Data:** `api.ts` (typed REST client, cookie session), `hooks/useData.ts` (fetch + refresh), `hooks/useWebSocket.ts`
+  / `live.ts` (live messages), `auth.tsx` (current user and role; buttons the role may not use are hidden or disabled).
+- **Pages:** Fleet, Machine (Overview / Sensors / Alerts / Events / Settings tabs), Alerts, Manage machines, Add /
+  edit machine wizard, Users, Account, System, Pi lab, Login.
+- **3D twin rendering** (`components/twin3d/`):
+  - `parts.ts` decides *what colour*: `buildParts()` maps each part to its sensors and computes its level from the σ
+    deviations (only once the model is trained), plant limits and flags; `Twin3D.tsx` sets up the scene (camera,
+    lights, environment, shadows, grid, orbit controls, labels, notes, turntable for fleet cards).
+  - `models.tsx` holds the hand-built models. Every clickable part is a `<Part id>` group; its meshes use `<SMat id>`,
+    a material that mixes the base colour with amber/red by the part's level, adds a pulsing glow for critical and a
+    highlight on hover/selection. Animations read live values each frame (`useFrame`).
+  - `generated.tsx` renders generated twins: procedural modules per part, or the user's `.glb` with part markers,
+    and captures a small preview image for fleet cards.
+- **Tests:** Vitest + Testing Library for components and pages, Playwright (`frontend/e2e/`) in the installed Edge
+  for full click-throughs.
+
+### 4.14 Digital twin generation pipeline
+
+```
+ Sensor list ──spec.ts rules (key / label / unit)──▶ parts ──▶ procedural modules        (automatic, instant)
+ .glb upload ──────────────────────────────────────▶ stored model + parts placed by click (backend/data/twins/<id>/)
+ Photo  ──▶ backend job ──HTTP──▶ twin-gen :8100 ──▶ background removed (U²-Net, ONNX Runtime)
+                                                 ──▶ Hunyuan3D-2mini (shape diffusion on CUDA) ──▶ mesh
+                                                 ──▶ clean-up + simplify to ≤ 40,000 faces ──▶ .glb
+ Text   ──▶ backend job ──HTTP──▶ twin-gen ──▶ SD-Turbo paints a product picture (4 steps, GPU)
+                                           ──▶ moved back to CPU ──▶ same photo → 3D path as above
+ (optional) Text / photo ──▶ Meshy cloud API (paid) ──▶ .glb
+```
+
+- **Automatic spec** (`backend/src/twin/spec.ts`): rules match sensor key, label and unit (e.g. `mm/s` or "vib" →
+  bearing & vibration, °C → thermal, bar or "level" → pressure & flow, V / A → electrical, flags → controller &
+  status) into part kinds; a profile's `twinPart` overrides it. In *auto* mode the parts follow the sensor list; once a
+  user edits them the spec is *custom* and new sensors are appended.
+- **Jobs**: generation is asynchronous. The backend creates a job on twin-gen (`POST /jobs`), polls
+  `GET /jobs/{id}` for progress, then downloads `model.glb` and stores it with the machine. twin-gen runs one job at
+  a time on the GPU and keeps the models loaded between jobs (~6 GB of GPU memory).
+- **Built-in twins** (motor, Pi, PCB, laser, level) are code, not files; a machine can switch between its built-in
+  twin and a generated or uploaded one at any time.
+
+### 4.15 Security architecture
+
+- **Order of middleware:** `/api/auth` (login, logout, me) is open; then a **guard** checks every other `/api` route
+  and the `/ws` upgrade. The role needed is derived from the request: reads need viewer; machine control,
+  fault switches and alert acknowledge/resolve need operator; everything else (configuration, training, twins,
+  users) needs admin.
+- **Session token:** `base64url(payload).base64url(HMAC-SHA256(payload))` with payload {user, role, session version,
+  expiry}, signed with `AUTH_SECRET`. Sent as an HttpOnly, SameSite=Strict cookie (Secure over HTTPS), or as a
+  Bearer token for scripts. Raising the user's session version (role or password change, deletion) invalidates all
+  their tokens immediately.
+- **Passwords:** Node's built-in scrypt, stored as `scrypt$N$r$p$salt$hash`, compared in constant time.
+- **Brute force:** after 5 failed logins from one address it is locked out for 30 s, doubling up to 15 min.
+- **OPC UA:** each OPC UA server and the backend have their own certificate (PKI folders as Docker volumes). In the
+  stack, servers file unknown client certificates as *rejected* until an admin trusts them (`npm run opcua:trust`);
+  servers can refuse unencrypted (`OPCUA_ALLOW_INSECURE=false`) or anonymous sessions.
+- **Secrets:** OPC UA and MQTT passwords are stored server-side and never returned by the API (it only says whether
+  one is set). nginx publishes the app on 127.0.0.1 unless `UI_BIND` says otherwise; CORS is closed.
+
+### 4.16 How a new machine flows through the system
+
+1. **Wizard** (admin): choose a profile → pick or create a connection, **Test connection** (the backend connects
+   once and reports what the device answers; for OPC UA, **Browse** lists the nodes) → edit the preset sensors →
+   review → `POST /api/machines`.
+2. **Backend** validates and stores the machine and its sensors in one database transaction, then calls
+   `FleetManager.reload()`: the driver for that connection adds the new monitored items / registers. Readings flow
+   within seconds; plant-limit and flag alerts work immediately.
+3. **Twin:** the built-in twin of the profile, or a generated spec from the sensor list (`TwinService.sync`); the
+   wizard's last step can upload or generate a 3D model straight away.
+4. **Learning:** the scorer answers `untrained`; the Settings tab shows baseline progress (rows of healthy data since
+   the last reset vs the profile's baseline minutes × 60).
+5. **Train model** (admin): the backend collects the healthy rows and calls the scorer's `/train`; the result
+   (hold-out report) is shown and a `model_trained` event is logged. From the next 5 s cycle the machine has health,
+   risk, early warning, σ colours on its twin and AI alerts.
+
+### 4.17 Failure handling (what happens when something breaks)
+
+| Failure | Behaviour |
+|---|---|
+| Machine / OPC UA server unreachable | Driver reconnects forever (back-off 1-10 s); machine shows *offline*; `SYS_STALE` alert; `connection_lost` / `connection_restored` events |
+| One sensor missing in a second | Merger emits the row after 2.5 s with the last value forward-filled and quality "uncertain" |
+| Database down | Ingestor keeps the batch (capped) and retries on the next flush; live view and scoring continue from memory |
+| Scorer down | Worker backs off 5-30 s, `SYS_SCORER_DOWN` after 30 s, dashboard shows "Scoring unavailable"; recovers on its own |
+| Backend restart | Migrations re-checked, open alerts and 10-minute history reloaded from the database, drivers reconnect, browsers reconnect and backfill |
+| Browser loses the WebSocket | Reconnects with back-off (max 10 s) and backfills over REST |
+| Email / SMS / webhook fails | Logged; alert handling unaffected |
+| GPU out of memory in twin-gen | The job fails with a clear message; the GPU memory is freed for the next job |
+
+### 4.18 Scalability
+
+- One backend process handles hundreds of machines: one OPC UA session per connection, merged rows, bulk inserts.
+- One scorer process scored **400 machines** with a 5.8 s median delay using batched requests; more machines:
+  `SCORER_WORKERS` (several uvicorn workers).
+- Storage grows about 1 GB per hour at 400 machines at 1 Hz; retention keeps it bounded.
+- Measured with `scripts/loadtest.ts` (results in `scripts/loadtest-results.md`).
+
 ---
 
 ## 5. Components in detail
