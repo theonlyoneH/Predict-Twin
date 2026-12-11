@@ -540,6 +540,8 @@ export function PiLabPage() {
   const [view, setView] = useState<View | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hasFan, setHasFan] = useState(false);
+  const [spin, setSpin] = useState(true);
+  const [resetKey, setResetKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -615,6 +617,14 @@ export function PiLabPage() {
               Digital twin {view?.stateAt && <Pill>last message {ago(view.stateAt)}</Pill>}
             </div>
             <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+              <div className="tool-group" role="group" aria-label="3D view">
+                <button className={`tool ${spin ? 'is-on' : ''}`} aria-pressed={spin} onClick={() => setSpin((x) => !x)} title="Turn the model slowly">
+                  Auto-rotate
+                </button>
+                <button className="tool" onClick={() => setResetKey((k) => k + 1)} title="Back to the starting view">
+                  Reset view
+                </button>
+              </div>
               <label className="small" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input type="checkbox" checked={hasFan} onChange={(e) => setHasFan(e.target.checked)} /> fan fitted
               </label>
@@ -625,7 +635,7 @@ export function PiLabPage() {
           </div>
           <div className="twin3d-stage" style={{ marginTop: 10 }}>
             <Suspense fallback={<div className="twin3d-loading">Loading 3D model…</div>}>
-              <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: hasFan, noFan: !hasFan }} />
+              <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: hasFan, noFan: !hasFan }} autoRotate={spin} resetKey={resetKey} />
             </Suspense>
           </div>
           <div style={{ marginTop: 10 }}>
