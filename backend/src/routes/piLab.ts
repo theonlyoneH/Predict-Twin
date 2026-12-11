@@ -115,11 +115,13 @@ export class PiLabMqtt {
       this.status = 'connected';
       this.error = null;
       const filters = [...new Set(cfg.topics.map((t) => t.topic))];
-      if (filters.length) client.subscribe(filters, (err) => err && (this.error = `subscribe: ${err.message}`));
+      console.log(`[pi-lab] connected to ${cfg.url}, subscribing ${filters.join(', ') || '(no topics)'}`);
+      if (filters.length) client.subscribe(filters, (err) => err && (this.error = `subscribe: ${err.message}`) && console.warn(`[pi-lab] ${this.error}`));
     });
     client.on('reconnect', () => (this.status = 'connecting'));
     client.on('close', () => this.status !== 'off' && (this.status = 'connecting'));
     client.on('error', (err) => {
+      console.warn(`[pi-lab] ${cfg.url}: ${err.message}`);
       this.status = 'error';
       this.error = err.message;
     });
@@ -150,12 +152,14 @@ export class PiLabMqtt {
         const host = typeof parsed?.host === 'string' && parsed.host ? parsed.host : topic;
         if (parsed && this.lockedHost == null) this.lockedHost = host;
         if (parsed && host !== this.lockedHost) {
+          if (!this.ignoredHosts.has(host)) console.log(`[pi-lab] ignoring state from ${host} (following ${this.lockedHost})`);
           this.ignoredHosts.add(host);
           continue;
         }
       } else if (topic.split('/').some((seg) => this.ignoredHosts.has(seg))) continue;
       const key = `${t.role}|${topic}`;
       const prev = this.seen.get(key);
+      if (!prev) console.log(`[pi-lab] first message on ${topic} (${t.role}, ${payload.length} bytes)`);
       this.seen.set(key, { topic, role: t.role, payload: payload.slice(0, 2000), at: at.toISOString(), count: (prev?.count ?? 0) + 1 });
       if (t.role === 'state') {
         if (parsed) {
@@ -265,6 +269,7 @@ export function piLabRouter(): Router {
       const username = typeof b.username === 'string' ? b.username : '';
       // password left out = keep the current one
       const password = typeof b.password === 'string' ? b.password : lab.cfg.password;
+      console.log(`[pi-lab] settings: ${url || '(disconnect)'} topics ${topics.map((t) => `${t.topic}=${t.role}`).join(', ') || '(none)'}`);
       lab.apply({ url, username, password, topics });
       res.json(lab.view());
     }),

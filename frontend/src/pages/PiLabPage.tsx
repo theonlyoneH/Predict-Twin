@@ -365,6 +365,18 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
         </div>
       )}
       {(err || view?.error) && <div className="small" style={{ color: 'var(--critical)' }}>{err ?? view?.error}</div>}
+      {view && view.url && (status === 'connecting' || status === 'error') && (
+        <div className="small" style={{ color: 'var(--warning)' }}>
+          Cannot reach the broker at <code>{view.url}</code> yet. Is it running, and can this computer reach it (ping the host)? A broker on the Pi needs
+          the Pi's address, e.g. <code>mqtt://192.168.29.201:1883</code>, and must listen on the network, not only on 127.0.0.1.
+        </div>
+      )}
+      {status === 'connected' && view && view.seen.length === 0 && (
+        <div className="small" style={{ color: 'var(--warning)' }}>
+          Connected to <code>{view.url}</code>, but nothing has arrived on {view.topics.map((t) => t.topic).join(', ') || 'any topic'}. Check that the Pi publishes to this
+          broker (not to another one) and that the topic names match, e.g. <code>pi/embedos/state</code>.
+        </div>
+      )}
       <div className="muted small">
         On the Pi: <code>npm --prefix pi-agent run mqtt -- --url mqtt://&lt;this-laptop-ip&gt;:1883</code> publishes <code>pi/&lt;hostname&gt;/state</code> (JSON) and{' '}
         <code>pi/&lt;hostname&gt;/cpu_temp</code>, <code>cpu_load</code>, <code>cpu_freq</code>, <code>mem_used</code>.
