@@ -25,7 +25,7 @@ const KINDS: { value: TwinPartKind; label: string }[] = [
   { value: 'environment', label: 'Environment' },
   { value: 'generic', label: 'Other' },
 ];
-const BUILTIN_LABEL: Record<string, string> = { pump: 'electric motor', pi: 'Raspberry Pi 4B', pcb: 'sensor PCB', laser: 'laser distance sensor' };
+const BUILTIN_LABEL: Record<string, string> = { pump: 'electric motor', pi: 'Raspberry Pi 4B', pcb: 'sensor PCB', laser: 'laser distance sensor', level: 'ultrasonic level sensor' };
 
 const GENERATORS = [
   { name: 'Hunyuan3D-2', href: 'https://huggingface.co/spaces/tencent/Hunyuan3D-2', note: 'photo → 3D, free demo (Tencent, Hugging Face)' },

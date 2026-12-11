@@ -3,6 +3,7 @@
 //   PI1     Raspberry Pi 4B       -> simulated Pi agent  opc.tcp://localhost:4842   (npm --prefix pi-agent run simulate)
 //   PCB1    Sensor PCB + sensor   -> device emulator     opc.tcp://localhost:4843   (npm --prefix simulator run sim:devices)
 //   LASER1  Laser distance sensor -> device emulator     opc.tcp://localhost:4843
+//   LEVEL1  Ultrasonic level      -> device emulator     opc.tcp://localhost:4843
 // Removes the machines and connections of the old demo (M2, M3, VIB1, IOT1, LIDAR1, ifm emulators).
 // Usage: node scripts/setup-demo.mjs [backendUrl]      (safe to run again)
 // Endpoints can be overridden (Docker: the simulators run in their own containers):
@@ -88,7 +89,7 @@ if (m1 && m1.location !== 'Workshop – Drive motor') {
   console.log('M1: renamed location');
 }
 
-// ---- Pi, PCB, laser ----------------------------------------------------------------------
+// ---- Pi, PCB, laser, level ----------------------------------------------------------------------
 const profiles = await api('/profiles');
 const p = (id) => profiles.find((x) => x.id === id);
 const devices = ['Device emulator (PCB + laser)', 'opcua', { endpoint: DEVICES }];
@@ -96,6 +97,7 @@ const demo = [
   { name: 'PI1', location: 'Lab bench – edge gateway', profile: 'raspberry-pi-4b', simulated: true, opcPrefix: 'PI1', conn: ['Pi agent (simulated)', 'opcua', { endpoint: PI }] },
   { name: 'PCB1', location: 'Lab bench – sensor board', profile: 'pcb-sensor', simulated: true, opcPrefix: 'PCB1', conn: devices },
   { name: 'LASER1', location: 'Conveyor – part position', profile: 'laser-distance', simulated: true, opcPrefix: 'LASER1', conn: devices },
+  { name: 'LEVEL1', location: 'Process tank T-101', profile: 'ultrasonic-level', simulated: true, opcPrefix: 'LEVEL1', conn: devices },
 ];
 
 for (const d of demo) {
@@ -118,4 +120,4 @@ for (const d of demo) {
   });
   console.log(`${d.name}: created (id ${m.id}, ${m.sensors.length} sensors, connection "${c.name}")`);
 }
-console.log('\nDone. PI1, PCB1 and LASER1 start in "learning" mode: after ~15-30 min of normal data, press Train model in their Settings tab.');
+console.log('\nDone. PI1, PCB1, LASER1 and LEVEL1 start in "learning" mode: after ~15-30 min of normal data, press Train model in their Settings tab.');

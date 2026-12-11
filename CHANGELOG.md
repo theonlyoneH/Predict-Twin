@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (11 Dec 2026)
+
+### Added
+- **Ultrasonic level sensor LEVEL1** (profile `ultrasonic-level`): served by the device emulator on `:4843` next to
+  PCB1 and LASER1. A 2 m tank fills and drains in a ~6-minute cycle; the sensor publishes level, distance, echo
+  strength, distance noise, ring-down time, transducer temperature and supply voltage. Fault switches
+  `LEVEL1.Sim.FaceClean` (condensation / foam on the face: weak echo, noisy distance) and `LEVEL1.Sim.TransducerOk`
+  (ageing piezo: longer ring-down, weaker echo); the model uses echo, noise and ring-down.
+- **Built-in 3D twin `level`:** cut-away tank whose liquid follows the measured level, ultrasonic pulse and echo
+  (fainter when the echo is weak), droplets on the transducer face when it fogs up; parts transducer face, piezo
+  transducer, tank & liquid (high-level limit), housing & electronics.
+- `npm run setup` adds LEVEL1; `PROJECT_OVERVIEW.md` describes the whole project in one file.
+
 ## v1.2 (10 Dec 2026)
 
 ### Added

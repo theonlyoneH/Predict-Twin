@@ -1,5 +1,6 @@
 /**
- * Device emulator: a sensor PCB and a laser distance sensor on one OPC UA server (default :4843).
+ * Device emulator: a sensor PCB, a laser distance sensor and an ultrasonic level sensor on one OPC UA server
+ * (default :4843).
  *
  *   npm --prefix simulator run sim:devices
  *
@@ -21,6 +22,16 @@
  *   ns=1;s=LASER1.LaserPower   %      optical output vs. new
  *   ns=1;s=LASER1.SupplyVolts  V      24 V supply
  *   Sim.LensClean / Sim.LaserOk (Boolean, writable)
+ *
+ * LEVEL1 – ultrasonic level sensor on top of a 2 m tank that fills and drains in a ~6-minute cycle
+ *   ns=1;s=LEVEL1.Level           %      tank level (0 = empty, 100 = full)
+ *   ns=1;s=LEVEL1.Distance        mm     transducer face to liquid surface
+ *   ns=1;s=LEVEL1.Echo            %      echo strength
+ *   ns=1;s=LEVEL1.Noise           mm     distance noise (std dev)
+ *   ns=1;s=LEVEL1.Ringdown        ms     transducer ring-down time after each pulse
+ *   ns=1;s=LEVEL1.TransducerTemp  °C     transducer temperature (used for speed-of-sound compensation)
+ *   ns=1;s=LEVEL1.SupplyVolts     V      24 V supply
+ *   Sim.FaceClean / Sim.TransducerOk (Boolean, writable)
  *
  * Faults develop gradually (a few minutes) after a knob is switched off, so the model can warn
  * before the plant limits trip; switching the knob back on recovers within ~10 s.
@@ -123,6 +134,44 @@ function laser(name: string): Device {
   };
 }
 
+function level(name: string): Device {
+  const face = new Fault(); // condensation / foam build-up on the transducer face
+  const piezo = new Fault(); // ageing piezo element
+  const HEIGHT = 2000; // mm, transducer face to tank floor
+  const BLOCK = 250; // mm, the sensor's blocking distance above the full mark
+  let temp = 24;
+  return {
+    name,
+    description: 'Ultrasonic level sensor on top of a 2 m process tank (fill / drain cycle)',
+    outputs: ['Level', 'Distance', 'Echo', 'Noise', 'Ringdown', 'TransducerTemp', 'SupplyVolts'],
+    knobs: { FaceClean: face, TransducerOk: piezo },
+    step(dt, t) {
+      face.step(dt);
+      piezo.step(dt);
+      const f = face.v;
+      const p = piezo.v;
+      // process: the tank fills and drains between 20 % and 85 % every ~6 minutes
+      const levelTrue = 52.5 + 32.5 * Math.sin((2 * Math.PI * t) / 360);
+      const span = HEIGHT - BLOCK;
+      const distTrue = BLOCK + span * (1 - levelTrue / 100);
+      // echo is a bit weaker from further away; a wet face and an ageing piezo both weaken it
+      const echo = Math.min(100, Math.max(0, 90 - 4 * (distTrue / HEIGHT) - 48 * f - 26 * p + gauss(0.8)));
+      const noise = 0.6 + 7 * f + 2.2 * p + Math.abs(gauss(0.05));
+      const distance = distTrue + gauss(noise);
+      temp += (24 + 1.5 * Math.sin(t / 900) - temp) / 60;
+      return {
+        Level: Math.min(100, Math.max(0, (100 * (HEIGHT - distance)) / span)), // distance = BLOCK + span·(1 − level)
+        Distance: distance,
+        Echo: echo,
+        Noise: noise,
+        Ringdown: 1.1 + 1.9 * p + 0.3 * f + gauss(0.02), // an ageing piezo rings longer after each pulse
+        TransducerTemp: temp + gauss(0.05),
+        SupplyVolts: 24 + gauss(0.03),
+      };
+    },
+  };
+}
+
 function expose(ns: Namespace, objects: UAObject, d: Device) {
   const obj = ns.addObject({ organizedBy: objects, browseName: d.name, nodeId: `s=${d.name}`, description: d.description });
   const vars: Record<string, UAVariable> = {};
@@ -163,7 +212,7 @@ async function main() {
   await server.initialize();
   const space = server.engine.addressSpace!;
   const ns = space.getOwnNamespace();
-  const devices = [pcb('PCB1'), laser('LASER1')];
+  const devices = [pcb('PCB1'), laser('LASER1'), level('LEVEL1')];
   const exposed = devices.map((d) => ({ d, vars: expose(ns, space.rootFolder.objects, d) }));
 
   let t = 0;

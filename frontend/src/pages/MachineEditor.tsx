@@ -204,7 +204,7 @@ export function MachineEditor() {
           {profiles.map((p) => (
             <button key={p.id} className={`card profile-card ${p.id === profileId ? 'is-on' : ''}`} onClick={() => pickProfile(p)}>
               <span className="profile-icon" aria-hidden>
-                {p.id === 'pump' ? <IconPump /> : p.id.startsWith('raspberry') ? <IconChip /> : p.id === 'pcb-sensor' || p.id === 'laser-distance' ? <IconSensor /> : <IconPlus />}
+                {p.id === 'pump' ? <IconPump /> : p.id.startsWith('raspberry') ? <IconChip /> : p.id === 'pcb-sensor' || p.id === 'laser-distance' || p.id === 'ultrasonic-level' ? <IconSensor /> : <IconPlus />}
               </span>
               <span className="profile-name">{p.name}</span>
               <span className="profile-desc">{p.description}</span>

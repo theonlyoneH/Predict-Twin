@@ -92,7 +92,7 @@ services:
       - "${UI_BIND:-127.0.0.1}:${UI_PORT:-8080}:80"
       - "${UI_BIND:-127.0.0.1}:${UI_HTTPS_PORT:-8443}:443"
 
-  # One-shot: adds PI1, PCB1 and LASER1 and points the demo connections at the simulator containers.
+  # One-shot: adds PI1, PCB1, LASER1 and LEVEL1 and points the demo connections at the simulator containers.
   setup:
     image: node:22-alpine
     depends_on:

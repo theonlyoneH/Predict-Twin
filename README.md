@@ -58,7 +58,7 @@
 
 ## 🏭 The demo fleet
 
-Out of the box there are four machines, each with its own rotatable 3D twin:
+Out of the box there are five machines, each with its own rotatable 3D twin:
 
 | Machine | What it is | Source |
 |---|---|---|
@@ -66,9 +66,10 @@ Out of the box there are four machines, each with its own rotatable 3D twin:
 | 🍓 **PI1** | Raspberry Pi 4B, laid out from the official drawing: USB 3.0/2.0, Gigabit Ethernet, USB-C power, 2× micro-HDMI, audio, GPIO, CSI/DSI, microSD; the board glows amber → red around the SoC as the CPU heats up (amber ≥ 70 °C, red ≥ 78 °C) | Pi agent, real board or simulated, OPC UA `:4842` |
 | 🔌 **PCB1** | Sensor PCB (MCU + 3.3 V regulator) with an I2C temperature/humidity sensor attached | device emulator, OPC UA `:4843` |
 | 🔦 **LASER1** | Fixed laser distance sensor (lens, laser diode, electronics) with a steady beam onto a target 500 mm away | device emulator, OPC UA `:4843` |
+| 🛢️ **LEVEL1** | Ultrasonic level sensor on a 2 m process tank (transducer face, piezo transducer, tank, electronics): cut-away tank whose liquid follows the measured level, pulses and echoes animated | device emulator, OPC UA `:4843` |
 
 On each machine's Overview: drag to rotate the twin, scroll to zoom, click a part to see its readings, and (simulated
-machines) **inject a fault**: break the Pi's fan, fail the PCB's regulator, get the laser's lens dirty. Then watch the
+machines) **inject a fault**: break the Pi's fan, fail the PCB's regulator, get the laser's lens dirty, fog the level sensor's face. Then watch the
 part change colour as the AI picks it up.
 
 ## 🧭 How it works
@@ -82,7 +83,7 @@ flowchart LR
     subgraph SRC["🏭 Machines"]
         SIM["⚙️ Motor simulator<br/>OPC UA :4840"]
         PI["🍓 Pi agent<br/>OPC UA :4842"]
-        DEV["🔌 PCB + 🔦 laser<br/>OPC UA :4843"]
+        DEV["🔌 PCB + 🔦 laser + 🛢️ level<br/>OPC UA :4843"]
         ANY["Modbus TCP<br/>ifm IoT Core"]
     end
 
@@ -244,7 +245,7 @@ cd ml && python -m venv .venv && .venv/Scripts/pip install -r requirements-dev.t
 # every time
 npm run db      # Postgres in Docker (schema + M1 created on first start; the backend applies migrations)
 npm run dev     # motor simulator, simulated Pi, PCB/laser emulator, backend, scorer, frontend  ->  http://localhost:5173
-npm run setup   # once, with the stack running: adds PI1, PCB1, LASER1 (removes the old M2/M3/LIDAR1/ifm demo machines)
+npm run setup   # once, with the stack running: adds PI1, PCB1, LASER1, LEVEL1 (removes the old M2/M3/LIDAR1/ifm demo machines)
 npm test        # vitest (simulator, backend, pi-agent, frontend) + pytest (ml)
 npm run smoke   # end-to-end check against the running stack (~7 min); with login on: PT_PASSWORD=... npm run smoke
 ```
@@ -385,14 +386,14 @@ build, and the **whole Docker stack end to end** (HTTPS, login, smoke test: AI w
 
 ```mermaid
 flowchart LR
-    A["1️⃣ Type<br/>motor · Pi · PCB · laser · custom"] --> B["2️⃣ Name & connection<br/>OPC UA · Modbus · IoT Core<br/>Test connection"]
+    A["1️⃣ Type<br/>motor · Pi · PCB · laser · level · custom"] --> B["2️⃣ Name & connection<br/>OPC UA · Modbus · IoT Core<br/>Test connection"]
     B --> C["3️⃣ Sensors<br/>preset list · Browse server<br/>limits · use in model"]
     C --> D["4️⃣ Review & create<br/>read at once, no restart"]
     D --> E(["📚 learning"])
     E -- "Train model" --> F(["🟢 scored"])
 ```
 
-1. **Type**: Electric motor, Raspberry Pi 4B, Sensor PCB, Laser distance sensor, or Custom (any OPC UA / Modbus TCP / ifm IoT Core device).
+1. **Type**: Electric motor, Raspberry Pi 4B, Sensor PCB, Laser distance sensor, Ultrasonic level sensor, or Custom (any OPC UA / Modbus TCP / ifm IoT Core device).
    A type is a template (`backend/profiles/*.json`): a preset sensor list, the twin diagram and the model recipe.
 2. **Name & connection**: pick an existing connection or create one: an OPC UA endpoint, a Modbus TCP host/port/unit,
    or an IoT Core URL. **Test connection** shows what the device answers. For pumps on the simulator you can tick

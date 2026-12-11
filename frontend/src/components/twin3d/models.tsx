@@ -1,5 +1,5 @@
 /**
- * Procedural 3D models of the four twins (units ≈ 1 cm; each model fits in ~10 units).
+ * Procedural 3D models of the built-in twins (motor, Pi 4B, sensor PCB, laser, ultrasonic level) (units ≈ 1 cm; each model fits in ~10 units).
  * Every clickable part is wrapped in <Part id>; its meshes use <SMat id> so they tint with
  * the part's status (amber / pulsing red) and highlight on hover or selection.
  */
@@ -60,6 +60,7 @@ export function SMat({
   opacity,
   emissive,
   emissiveIntensity,
+  side,
 }: {
   id?: string;
   color: string;
@@ -68,6 +69,7 @@ export function SMat({
   opacity?: number;
   emissive?: string;
   emissiveIntensity?: number;
+  side?: THREE.Side;
 }) {
   const c = useTwin();
   const ref = useRef<THREE.MeshStandardMaterial>(null);
@@ -102,6 +104,7 @@ export function SMat({
       opacity={opacity ?? 1}
       emissive={emissive ?? '#000000'}
       emissiveIntensity={emissiveIntensity ?? 0}
+      side={side ?? THREE.FrontSide}
     />
   );
 }
@@ -899,3 +902,175 @@ export function LaserModel() {
     </group>
   );
 }
+
+// ---- Ultrasonic level sensor on a tank -----------------------------------------------------
+// A 2 m process tank, cut away towards the viewer so the liquid shows. The sensor sits on the roof
+// nozzle with its transducer face looking down; pulses travel to the surface and the echo comes back.
+
+const TANK_R = 1.9;
+const FLOOR = 0.35; // tank floor (inside)
+const FACE = 4.6; // transducer face
+const ROOF = 4.9; // top of the roof
+const MM_PER_UNIT = 2000 / (FACE - FLOOR);
+const BLOCK_U = 250 / MM_PER_UNIT; // blocking distance: the 100 % mark sits this far below the face
+const CUT = { start: Math.PI / 2, length: Math.PI * 1.5 }; // the open quarter faces +x / +z
+
+export function LevelModel() {
+  const c = useTwin();
+  const levelPct = c.values.level_pct;
+  const echo = c.values.echo_pct ?? 85;
+  const dist = c.values.distance_mm;
+  const fogged = c.knobs.faceClean === false;
+  const surf = useRef(FLOOR + (FACE - BLOCK_U - FLOOR) * ((levelPct ?? 50) / 100));
+  const liquid = useRef<THREE.Group>(null);
+  const pulse = useRef<THREE.Mesh>(null);
+  const pulseMat = useRef<THREE.MeshBasicMaterial>(null);
+  const drops = useRef<THREE.MeshStandardMaterial>(null);
+  const cable = useMemo(
+    () =>
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.55, ROOF + 1.0, 0),
+        new THREE.Vector3(-1.2, ROOF + 1.1, 0),
+        new THREE.Vector3(-1.9, ROOF + 0.4, 0.2),
+        new THREE.Vector3(-2.15, ROOF - 0.4, 0.4),
+      ]),
+    [],
+  );
+  const dropAt = useMemo(
+    () =>
+      Array.from({ length: 9 }, (_, i) => {
+        const a = (i / 9) * Math.PI * 2 + 0.4;
+        const r = i % 3 === 0 ? 0.05 : 0.13;
+        return [Math.cos(a) * r, Math.sin(a) * r] as [number, number];
+      }),
+    [],
+  );
+
+  useFrame(({ clock }, dt) => {
+    // the liquid follows the measured level smoothly
+    const target = FLOOR + (FACE - BLOCK_U - FLOOR) * Math.min(100, Math.max(0, levelPct ?? 50)) / 100;
+    surf.current += (target - surf.current) * Math.min(1, dt * 2);
+    const h = Math.max(0.02, surf.current - FLOOR);
+    if (liquid.current) {
+      liquid.current.scale.y = h;
+      liquid.current.position.y = FLOOR + h / 2;
+    }
+    // one pulse ~ every 1.2 s: down to the surface (bright), back up as the echo (as strong as the echo)
+    const ph = (clock.elapsedTime / 1.2) % 1;
+    const down = ph < 0.5;
+    const k = down ? ph / 0.5 : (ph - 0.5) / 0.5;
+    const y = down ? FACE - (FACE - surf.current) * k : surf.current + (FACE - surf.current) * k;
+    const r = 0.25 + (down ? 0.9 * k : 0.9 + 0.5 * k);
+    if (pulse.current) {
+      pulse.current.position.y = y;
+      pulse.current.scale.setScalar(r);
+    }
+    if (pulseMat.current) pulseMat.current.opacity = (down ? 0.55 * (1 - 0.4 * k) : 0.5 * (echo / 100) * (1 - k)) + 0.02;
+    if (drops.current) drops.current.opacity += ((fogged ? 0.9 : 0) - drops.current.opacity) * 0.03;
+  });
+
+  const STEEL = { color: '#b9c1ca', metalness: 0.75, roughness: 0.35 };
+  return (
+    <group>
+      {/* legs and skirt */}
+      {[0, 1, 2, 3].map((i) => {
+        const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+        return <Cyl key={i} r={0.1} h={FLOOR + 0.05} color="#59616b" metalness={0.6} position={[Math.cos(a) * (TANK_R - 0.3), (FLOOR + 0.05) / 2, Math.sin(a) * (TANK_R - 0.3)]} />;
+      })}
+
+      <Part id="tank">
+        {/* cut-away shell, floor and roof */}
+        <mesh castShadow receiveShadow position={[0, (FLOOR + FACE + 0.15) / 2, 0]}>
+          <cylinderGeometry args={[TANK_R, TANK_R, FACE + 0.15 - FLOOR, 48, 1, true, CUT.start, CUT.length]} />
+          <SMat id="tank" {...STEEL} side={THREE.DoubleSide} />
+        </mesh>
+        <mesh receiveShadow position={[0, FLOOR - 0.05, 0]}>
+          <cylinderGeometry args={[TANK_R, TANK_R, 0.1, 48, 1, false, CUT.start, CUT.length]} />
+          <SMat id="tank" {...STEEL} side={THREE.DoubleSide} />
+        </mesh>
+        <mesh castShadow position={[0, FACE + 0.15 + 0.07, 0]}>
+          <cylinderGeometry args={[TANK_R - 0.25, TANK_R, 0.14, 48, 1, false, CUT.start, CUT.length]} />
+          <SMat id="tank" {...STEEL} side={THREE.DoubleSide} />
+        </mesh>
+        {/* level marks on the inside of the shell */}
+        {[0, 25, 50, 75, 100].map((p) => (
+          <Box key={p} size={[0.04, 0.03, 0.35]} color={p === 100 ? '#ef4c40' : '#3a4049'} position={[-TANK_R + 0.03, FLOOR + (FACE - BLOCK_U - FLOOR) * (p / 100), 0]} />
+        ))}
+        {/* inlet: pipe through the roof with an elbow; outlet with a hand valve at the bottom (+x side) */}
+        <Cyl r={0.16} h={0.9} color="#8a939d" metalness={0.7} roughness={0.35} position={[-1.0, ROOF + 0.3, -0.6]} />
+        <Cyl r={0.16} h={1.2} color="#8a939d" metalness={0.7} roughness={0.35} rotation-z={Math.PI / 2} position={[-1.55, ROOF + 0.75, -0.6]} />
+        <Cyl r={0.24} h={0.08} color="#8a939d" metalness={0.7} position={[-1.0, ROOF + 0.02, -0.6]} />
+        <Cyl r={0.16} h={1.3} color="#8a939d" metalness={0.7} roughness={0.35} rotation-z={Math.PI / 2} position={[2.25, FLOOR + 0.35, -0.9]} />
+        <Box size={[0.4, 0.42, 0.42]} color="#c0392b" position={[2.55, FLOOR + 0.35, -0.9]} />
+        <Cyl r={0.05} h={0.35} color="#222" position={[2.55, FLOOR + 0.72, -0.9]} />
+        <Cyl r={0.3} h={0.04} color="#c0392b" position={[2.55, FLOOR + 0.9, -0.9]} />
+        {/* the liquid: a unit-height cylinder scaled to the level */}
+        <group ref={liquid}>
+          <mesh>
+            <cylinderGeometry args={[TANK_R - 0.06, TANK_R - 0.06, 1, 48]} />
+            <meshStandardMaterial color="#2f7fd0" transparent opacity={0.72} roughness={0.15} metalness={0.1} depthWrite={false} />
+          </mesh>
+        </group>
+      </Part>
+
+      {/* the ultrasonic pulse (down) and its echo (up) */}
+      <mesh ref={pulse} rotation-x={-Math.PI / 2} position={[0, FACE, 0]}>
+        <ringGeometry args={[0.8, 1, 40]} />
+        <meshBasicMaterial ref={pulseMat} color="#7fd1ff" transparent opacity={0.4} side={THREE.DoubleSide} depthWrite={false} toneMapped={false} />
+      </mesh>
+
+      <Part id="face">
+        {/* transducer horn through the roof; its face looks down into the tank */}
+        <Cyl id="face" r={0.26} h={ROOF + 0.1 - FACE} color="#2c3138" metalness={0.4} position={[0, (ROOF + 0.1 + FACE) / 2, 0]} />
+        <mesh position={[0, FACE - 0.005, 0]} rotation-x={Math.PI / 2}>
+          <circleGeometry args={[0.25, 32]} />
+          <SMat id="face" color="#d8dde3" metalness={0.3} roughness={0.5} />
+        </mesh>
+        {/* condensation droplets (fade in when the face fogs up) */}
+        {dropAt.map(([x, z], i) => (
+          <mesh key={i} position={[x, FACE - 0.04, z]}>
+            <sphereGeometry args={[0.045, 10, 8]} />
+            <meshStandardMaterial ref={i === 0 ? drops : undefined} color="#cfe8ff" transparent opacity={0} roughness={0.05} metalness={0.2} depthWrite={false} />
+          </mesh>
+        ))}
+      </Part>
+
+      <Part id="transducer">
+        {/* roof nozzle flange and the sensor body (the piezo sits inside) */}
+        <Cyl id="transducer" r={0.5} h={0.12} {...STEEL} position={[0, ROOF + 0.16, 0]} />
+        <Cyl id="transducer" r={0.34} h={0.75} color="#3a4049" metalness={0.35} roughness={0.45} position={[0, ROOF + 0.6, 0]} />
+        {Array.from({ length: 6 }, (_, i) => {
+          const a = (i / 6) * Math.PI * 2;
+          return <Cyl key={i} r={0.05} h={0.08} color={SILVER} metalness={0.9} position={[Math.cos(a) * 0.42, ROOF + 0.26, Math.sin(a) * 0.42]} />;
+        })}
+      </Part>
+
+      <Part id="electronics">
+        <RoundedBox args={[1.0, 0.55, 1.0]} radius={0.1} smoothness={4} position={[0, ROOF + 1.25, 0]} castShadow>
+          <SMat id="electronics" color="#e4e7eb" metalness={0.2} roughness={0.5} />
+        </RoundedBox>
+        {/* display window */}
+        <mesh position={[0, ROOF + 1.25, 0.505]}>
+          <planeGeometry args={[0.62, 0.3]} />
+          <meshStandardMaterial color="#0e2a1f" emissive="#1c5c3c" emissiveIntensity={0.6} roughness={0.3} />
+        </mesh>
+        <Led id="electronics" position={[0.36, ROOF + 1.53, 0.3]} size={0.13} />
+        {/* M12 connector and cable */}
+        <Cyl r={0.12} h={0.4} color={SILVER} metalness={0.9} roughness={0.25} rotation-z={Math.PI / 2} position={[-0.65, ROOF + 1.0, 0]} />
+        <mesh castShadow>
+          <tubeGeometry args={[cable, 40, 0.07, 10, false]} />
+          <meshStandardMaterial color="#1a1b1e" roughness={0.7} />
+        </mesh>
+      </Part>
+
+      {c.interactive && levelPct != null && (
+        <Html position={[1.75, ROOF + 1.25, 0.4]} center zIndexRange={[30, 0]}>
+          <div className="heat-chip lvl-good">
+            <span>Level</span> {levelPct.toFixed(1)} %{dist != null ? ` · ${dist.toFixed(0)} mm` : ''}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+

@@ -24,6 +24,10 @@ const SWITCHES: Record<string, Switch[]> = {
     { key: 'lensClean', label: 'Lens', healthy: true, fault: 'Get the lens dirty', repair: 'Clean lens' },
     { key: 'laserOk', label: 'Laser diode', healthy: true, fault: 'Age the diode', repair: 'Replace diode' },
   ],
+  'ultrasonic-level': [
+    { key: 'faceClean', label: 'Transducer face', healthy: true, fault: 'Fog the face', repair: 'Wipe the face' },
+    { key: 'transducerOk', label: 'Transducer', healthy: true, fault: 'Age the transducer', repair: 'Replace transducer' },
+  ],
 };
 
 export const hasSimSwitches = (profile: string | undefined, simulated: boolean | undefined) =>

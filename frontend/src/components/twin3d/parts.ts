@@ -2,7 +2,7 @@ import type { HealthResult, TwinSpec } from '../../types';
 import { healthBand } from '../../types';
 
 export type Level = 'good' | 'warning' | 'critical' | 'none';
-export type TwinKind = 'pi' | 'pump' | 'pcb' | 'laser' | 'generated' | 'generic';
+export type TwinKind = 'pi' | 'pump' | 'pcb' | 'laser' | 'level' | 'generated' | 'generic';
 
 export const LEVEL_VAR: Record<Level, string> = {
   good: 'var(--good)',
@@ -18,9 +18,10 @@ export const PROFILE_TWIN: Record<string, TwinKind> = {
   'raspberry-pi-4b': 'pi',
   'pcb-sensor': 'pcb',
   'laser-distance': 'laser',
+  'ultrasonic-level': 'level',
 };
 export const HAS_3D = (t: string | null | undefined): t is Exclude<TwinKind, 'generic'> =>
-  t === 'pi' || t === 'pump' || t === 'pcb' || t === 'laser' || t === 'generated';
+  t === 'pi' || t === 'pump' || t === 'pcb' || t === 'laser' || t === 'level' || t === 'generated';
 
 /** Twin to show for a machine: a generated twin needs its spec, otherwise fall back to sensor tiles. */
 export function twinKind(twin: string | null | undefined, spec: TwinSpec | null | undefined): TwinKind {
@@ -144,6 +145,13 @@ export function buildParts({ twin, sensors, values, health, scored, spec }: Inpu
         { id: 'optics', name: 'Lens & receiver', what: 'Front window with the receiving lens. A dirty lens weakens the return and makes the distance noisy.', level: worst(sig('signal_pct', 'noise_mm'), lim('signal_pct', 'noise_mm')), rows: rows('distance_mm', 'signal_pct', 'noise_mm') },
         { id: 'laser', name: 'Laser diode', what: 'Pulsed laser emitter. An ageing diode puts out less light and runs hotter.', level: worst(sig('laser_temp', 'laser_power'), lim('laser_temp', 'laser_power')), rows: rows('laser_power', 'laser_temp') },
         { id: 'electronics', name: 'Housing & electronics', what: 'Signal processing, status LEDs and the M12 connector (24 V supply).', level: lim('supply_v'), rows: rows('supply_v') },
+      ];
+    case 'level':
+      return [
+        { id: 'face', name: 'Transducer face', what: 'Sends the ultrasonic pulse and hears its echo. Condensation or foam on the face weakens the echo and makes the distance noisy.', level: worst(sig('echo_pct', 'noise_mm'), lim('echo_pct', 'noise_mm')), rows: rows('echo_pct', 'noise_mm') },
+        { id: 'transducer', name: 'Piezo transducer', what: 'Piezo element behind the face. An ageing element keeps ringing longer after each pulse and its echo gets weaker.', level: worst(sig('ringdown_ms'), lim('ringdown_ms')), rows: rows('ringdown_ms', 'transducer_temp') },
+        { id: 'tank', name: 'Tank & liquid', what: 'The measured process: a 2 m tank that fills and drains. Turns red above the high-level limit (overflow risk).', level: lim('level_pct'), rows: rows('level_pct', 'distance_mm') },
+        { id: 'electronics', name: 'Housing & electronics', what: 'Signal processing, display and the M12 connector (24 V supply).', level: lim('supply_v'), rows: rows('supply_v') },
       ];
     case 'generated':
       if (spec?.parts.length)
