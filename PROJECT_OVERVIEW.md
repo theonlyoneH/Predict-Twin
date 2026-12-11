@@ -415,14 +415,6 @@ model is written atomically to `models/<machine>.joblib` and picked up by the ne
 | Email / SMS / webhook fails | Logged; alert handling unaffected |
 | GPU out of memory in twin-gen | The job fails with a clear message; the GPU memory is freed for the next job |
 
-### 4.18 Scalability
-
-- One backend process handles hundreds of machines: one OPC UA session per connection, merged rows, bulk inserts.
-- One scorer process scored **400 machines** with a 5.8 s median delay using batched requests; more machines:
-  `SCORER_WORKERS` (several uvicorn workers).
-- Storage grows about 1 GB per hour at 400 machines at 1 Hz; retention keeps it bounded.
-- Measured with `scripts/loadtest.ts` (results in `scripts/loadtest-results.md`).
-
 ---
 
 ## 5. Components in detail
