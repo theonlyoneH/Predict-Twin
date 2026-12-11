@@ -432,6 +432,26 @@ the temperature the Pi should have for its load (polynomial fit of temperature o
 (broken fan, dust, blocked airflow) is not. Throttling and under-voltage raise rule alerts straight from the flags.
 On a simulated Pi the Settings tab has **Break the fan**, **Use a weak charger** and a load selector.
 
+### 📡 Raspberry Pi over MQTT (Pi lab page)
+
+A second way to watch a **real** Pi 4B, without OPC UA: the Pi publishes its state to an MQTT broker and the
+**Pi lab** page (`/pi-lab`, open it by URL) shows it live: 3D twin (with a *no fan* option), charts, network
+interfaces, USB devices, top processes and the Isolation Forest score of the Pi model.
+
+1. Run an MQTT broker the laptop and the Pi can both reach, e.g. Mosquitto on port 1883 **with a user and
+   password** (don't open an anonymous broker on a shared network).
+2. On the Pi: `BROKER=<laptop-ip> MQTT_USER=… MQTT_PASSWORD=… ./install-mqtt.sh` installs the publisher as the
+   `predict-twin-mqtt` service (or run it once: `npm run mqtt -- --url mqtt://<laptop-ip>:1883 --user … --password …`).
+   It sends `pi/<hostname>/state` (JSON) every second, plus `cpu_temp`, `cpu_load`, `cpu_freq`, `mem_used` as plain numbers.
+3. On `/pi-lab` enter the broker URL and the topic `pi/+/state` (role *state*) and connect. The page locks onto the
+   first Pi that sends and ignores others. A Pi's own Python publisher with the same field names works too.
+4. **Train on this Pi** (admin): record a healthy baseline (run `baseline.sh` on the Pi meanwhile, at least 5 min),
+   then train; the model is saved as `PILAB-<hostname>` so "normal" means *this* Pi (case, fan or no fan).
+
+Every value on the page comes from the Pi or from the model; nothing is made up. The broker settings live in memory
+only (start-up default: `PI_LAB_MQTT_URL`, `PI_LAB_MQTT_USER`, `PI_LAB_MQTT_PASSWORD`, `PI_LAB_MQTT_TOPIC` in
+`backend/.env`); the password is never returned by the API. Admins change the broker and train; viewers can watch.
+
 Fault experiments: `node scripts/pi-fan-experiment.mjs PI1` (simulated Pi: uses the knobs; real Pi: tells you when to
 unplug the fan) reports when the AI warned versus when the Pi's own soft-temperature-limit / throttle flags fired.
 The baseline must cover every load level rising *and* falling (temperature lags load by minutes), which is why the
@@ -499,6 +519,7 @@ API: `GET/PUT /api/machines/:id/twin`, `POST …/twin/auto`, `POST …/twin/use`
 | GET | `/api/machines/:id/events` | timeline: resets, mode changes, connection changes, model trained, alerts |
 | GET | `/api/profiles` | machine templates |
 | GET/POST/PATCH/DELETE | `/api/connections` · POST `/api/connections/test` · GET `/api/connections/:id/browse?nodeId=` | data sources |
+| GET/PUT · POST | `/api/pi-lab/mqtt` · `/api/pi-lab/score` · `/api/pi-lab/baseline` · `/api/pi-lab/train` | Pi lab: MQTT broker and topics, live Pi state, score, record a baseline, train this Pi's model |
 | GET/PUT/POST/DELETE | `/api/machines/:id/twin` · `/twin/auto` · `/twin/use` · `/twin/model` · `/twin/generate` · `/twin/thumbnail` | digital twin: parts, 3D model upload/download, photo/text → 3D jobs, fleet preview |
 | WS | `/ws` | `reading`, `status`, `health`, `alert` messages, each with `machineId` |
 

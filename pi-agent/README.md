@@ -52,3 +52,23 @@ npm install && npm run simulate     # simulated Pi on opc.tcp://localhost:4842/U
 ```
 The simulated Pi cycles through 0-100 % load every 12 minutes. Its `PI1.Sim.FanOk`, `PI1.Sim.TargetLoad` and
 `PI1.Sim.UnderVoltage` nodes are writable, and the dashboard's Simulation panel for the Pi sets them.
+
+## Alternative: send the Pi's state over MQTT (Pi lab page)
+
+Instead of (or next to) the OPC UA agent, the Pi can publish its state to an MQTT broker on the laptop; the
+dashboard's **Pi lab** page (`/pi-lab`) shows it live and can train a model for this exact Pi.
+
+```bash
+# once, on the Pi (installs Node 20 if needed and the predict-twin-mqtt systemd service)
+BROKER=<laptop-ip> MQTT_USER=<user> MQTT_PASSWORD=<password> ./install-mqtt.sh
+journalctl -u predict-twin-mqtt -f              # logs
+sudo systemctl disable --now predict-twin-mqtt  # remove
+
+# or just run it once in a terminal
+npm run mqtt -- --url mqtt://<laptop-ip>:1883 --user <user> --password <password> [--id <name>] [--interval 1000]
+```
+
+Topics: `pi/<hostname>/state` (JSON: cpu_temp, cpu_load, cpu_freq, load_1m, load_5m, core_volts, mem_used,
+disk_used, uptime, throttle flags, network interfaces, USB devices, top processes) and plain numbers on
+`pi/<hostname>/cpu_temp`, `cpu_load`, `cpu_freq`, `mem_used`. On the page use the topic `pi/+/state`.
+Use a broker with a user and password; the Pi's IP can change with DHCP, the laptop's broker address is what matters.

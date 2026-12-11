@@ -11,6 +11,10 @@
 - **Built-in 3D twin `level`:** cut-away tank whose liquid follows the measured level, ultrasonic pulse and echo
   (fainter when the echo is weak), droplets on the transducer face when it fogs up; parts transducer face, piezo
   transducer, tank & liquid (high-level limit), housing & electronics.
+- **Raspberry Pi 4B over MQTT** (Pi lab page `/pi-lab`): `pi-agent` publisher (`npm run mqtt`, service via
+  `install-mqtt.sh`) sends the Pi's state every second; the page shows it live (3D twin with a no-fan option,
+  charts, interfaces, USB, processes), scores it with the Pi model, records a healthy baseline and trains this Pi's
+  own model (`PILAB-<hostname>`). API `/api/pi-lab/*`, broker settings in memory (`PI_LAB_MQTT_*` defaults).
 - `npm run setup` adds LEVEL1; `PROJECT_OVERVIEW.md` describes the whole project in one file.
 
 ## v1.2 (10 Dec 2026)

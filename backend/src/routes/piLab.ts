@@ -1,5 +1,5 @@
 /**
- * /api/pi-lab (branch test/pi-lab): one Raspberry Pi 4B over MQTT, scored by the real model (Isolation Forest).
+ * /api/pi-lab: one Raspberry Pi 4B over MQTT, scored by the real model (Isolation Forest).
  *
  *   GET  /api/pi-lab/mqtt    connection status, topics with their last message, latest Pi state, recent samples
  *   PUT  /api/pi-lab/mqtt    { url, username?, password?, topics: [{ topic, role }] }  (re)connect; url '' disconnects

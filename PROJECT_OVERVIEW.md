@@ -37,7 +37,7 @@
 | Remaining useful life at real speed | median error **18 %**, 80 % range covers the truth 76 % of the time |
 | Machines scored live on one laptop | **400** (5.8 s median scoring delay) |
 | Text → 3D twin on the laptop GPU | **86 s** (RTX 5050, free, local) |
-| Automated tests | **265 unit tests** + browser tests + end-to-end smoke test + CI |
+| Automated tests | **267 unit tests** + browser tests + end-to-end smoke test + CI |
 
 ---
 
@@ -149,6 +149,13 @@ clock, core voltage, memory used, SD card used, uptime, and the firmware flags *
 **frequency capped**, **throttled** and **soft temperature limit** (`vcgencmd get_throttled`). Runs as a systemd
 service (`install.sh`). In simulated mode it has fault knobs: **break the fan**, **weak charger** and a CPU-load
 selector.
+
+**Over MQTT (Pi lab page `/pi-lab`).** The same Pi can instead publish its state every second to an MQTT broker
+(`npm run mqtt`, or the `predict-twin-mqtt` service from `install-mqtt.sh`) on the topic `pi/<hostname>/state`.
+The Pi lab page connects to the broker, locks onto one Pi, and shows its 3D twin (with a "no fan" option), live
+charts, network interfaces, USB devices and top processes, scores it with the Pi model, and can record a healthy
+baseline and train a model for exactly this Pi (`PILAB-<hostname>`). Nothing on the page is invented: every value
+comes from the Pi or the model. The publisher also accepts a Pi's own Python publisher with the same field names.
 
 ### 5.3 Device emulator (`simulator/src/devices.ts`, OPC UA :4843)
 
@@ -367,7 +374,7 @@ plant limit. Smoothed 3σ rules are as early on this simulator but raise false a
 
 ## 11. Engineering quality
 
-- **Tests:** 265 unit tests (simulator 10, backend 122, Pi agent 4, frontend 88, Python 41) covering physics,
+- **Tests:** 267 unit tests (simulator 10, backend 122, Pi agent 6, frontend 88, Python 41) covering physics,
   merging, scoring and batching, alerts, auth, retention, OPC UA security and certificate trust, notifications, the
   twin pipeline, RUL, and the UI (login, roles, wizard, alerts, twin parts).
 - **Browser tests:** Playwright suite in the installed Edge clicks through the whole demo.
@@ -419,7 +426,7 @@ wizard → generate its 3D twin from a photo or a sentence → place its parts.
 | v1.0 | login and roles, OPC UA security, RUL with 80 % range, email + SMS, Docker + CI |
 | v1.1 | RUL at real speed, users in the database, HTTPS, OPC UA certificate trust, 200-machine load test |
 | v1.2 | data retention, batched scoring (400 machines), System page, browser tests |
-| Dec 2026 | ultrasonic level sensor LEVEL1 with its own 3D twin, faults and model |
+| Dec 2026 | ultrasonic level sensor LEVEL1 with its own 3D twin, faults and model; Raspberry Pi over MQTT (Pi lab page) |
 
 ---
 
@@ -433,7 +440,7 @@ wizard → generate its 3D twin from a photo or a sentence → place its parts.
 4. RUL needs a falling trend and history (at real speed at least 2 hours of decline); both 80 % ranges were
    calibrated on synthetic cycles.
 5. Machines trained in the app (PI1, PCB1, LASER1, LEVEL1) show distance from normal, not graded remaining life.
-6. Mostly **emulated hardware**: only the Raspberry Pi agent runs on real hardware; no real PLC yet.
+6. Mostly **emulated hardware**: only the Raspberry Pi (OPC UA agent or MQTT) runs on real hardware; no real PLC yet.
 7. Self-signed certificate, no single sign-on; `npm run dev` runs over plain HTTP.
 8. One scorer process handles about 450 machines; retention is off by default (≈ 1 GB/hour at 400 machines).
 
