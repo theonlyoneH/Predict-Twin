@@ -13,7 +13,7 @@ test('fleet, degrade M1, acknowledge, reset', async ({ page }) => {
   await signIn(page);
   await expect(page.getByRole('heading', { name: 'Fleet', level: 1 })).toBeVisible();
   await expect(page.locator('.fleet-card').first()).toBeVisible();
-  for (const n of ['M1', 'PI1', 'PCB1', 'LASER1']) await expect(page.locator('.fleet-name', { hasText: new RegExp(`^${n}$`) })).toBeVisible();
+  for (const n of ['M1', 'PI1', 'PCB1', 'LASER1', 'LEVEL1']) await expect(page.locator('.fleet-name', { hasText: new RegExp(`^${n}$`) })).toBeVisible();
 
   // table view and back
   await page.getByRole('button', { name: 'Table view' }).click();

@@ -1,4 +1,4 @@
-# Motor simulator (default) and PCB/laser device emulator (command: npx tsx src/devices.ts)
+# Motor simulator (default) and PCB/laser/level device emulator (command: npx tsx src/devices.ts)
 FROM node:22-alpine
 WORKDIR /app
 COPY package.json package-lock.json ./

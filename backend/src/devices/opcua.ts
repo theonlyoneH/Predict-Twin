@@ -88,6 +88,10 @@ export const SIM_KNOBS: Record<string, { key: string; node: string; type: 'Boole
     { key: 'lensClean', node: 'LensClean', type: 'Boolean', label: 'Lens clean' },
     { key: 'laserOk', node: 'LaserOk', type: 'Boolean', label: 'Laser diode healthy' },
   ],
+  'ultrasonic-level': [
+    { key: 'faceClean', node: 'FaceClean', type: 'Boolean', label: 'Transducer face clean' },
+    { key: 'transducerOk', node: 'TransducerOk', type: 'Boolean', label: 'Transducer healthy' },
+  ],
 };
 
 export class DeviceUnavailableError extends Error {

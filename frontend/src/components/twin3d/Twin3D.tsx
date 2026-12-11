@@ -7,12 +7,12 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { Ctx, LaserModel, MotorModel, PcbModel, PiModel, type TwinCtx } from './models';
+import { Ctx, LaserModel, LevelModel, MotorModel, PcbModel, PiModel, type TwinCtx } from './models';
 import { LEVEL_TEXT, type Level, type Part } from './parts';
 import { GeneratedModel } from './generated';
 import type { TwinSpec } from '../../types';
 
-type Kind = 'pi' | 'pump' | 'pcb' | 'laser' | 'generated';
+type Kind = 'pi' | 'pump' | 'pcb' | 'laser' | 'level' | 'generated';
 
 interface View {
   camera: [number, number, number];
@@ -73,6 +73,19 @@ const VIEWS: Record<Kind, View> = {
     thumbScale: 0.8,
     labels: { optics: [-0.3, 1.25, 0.75], laser: [-0.4, 3.25, 0.3], electronics: [-2.6, 3.4, 0] },
     notes: [{ text: 'Target · 500 mm', at: [4.5, 3.45, 0] }],
+  },
+  level: {
+    camera: [8.5, 7.5, 11.5],
+    target: [-0.3, 3.0, 0],
+    lift: 0,
+    maxPolar: Math.PI * 0.55,
+    model: LevelModel,
+    thumbScale: 0.72,
+    labels: { face: [0.95, 4.25, 0.95], transducer: [-0.95, 5.55, 0.4], electronics: [-0.4, 6.65, 0], tank: [2.25, 1.3, 1.2] },
+    notes: [
+      { text: 'Inlet', at: [-2.2, 5.95, -0.6] },
+      { text: 'Outlet valve', at: [2.55, 1.6, -0.9] },
+    ],
   },
   // labels are placed by the generated model itself (from the spec)
   generated: {

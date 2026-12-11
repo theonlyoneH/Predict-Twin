@@ -1,0 +1,21 @@
+{
+  "id": "ultrasonic-level",
+  "name": "Ultrasonic level sensor",
+  "description": "Ultrasonic level sensor on top of a process tank. Echo strength and distance noise show condensation or foam on the transducer face; a longer ring-down time shows an ageing transducer.",
+  "connectionKind": "opcua",
+  "twin": "level",
+  "simulatable": false,
+  "defaultEndpoint": "opc.tcp://localhost:4843/UA/PredictTwin",
+  "defaultPrefix": "LEVEL1",
+  "addressHelp": "OPC UA NodeIds. {prefix} is the sensor's node prefix (default LEVEL1).",
+  "model": { "features": ["echo_pct", "noise_mm", "ringdown_ms"], "baselineMinutes": 15 },
+  "sensors": [
+    { "key": "level_pct", "label": "Tank level", "unit": "%", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.Level" }, "modelFeature": false, "limitOp": ">", "limitValue": 95, "limitClear": 90, "twinPart": "tank" },
+    { "key": "distance_mm", "label": "Distance to surface", "unit": "mm", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Distance" }, "modelFeature": false, "twinPart": "tank" },
+    { "key": "echo_pct", "label": "Echo strength", "unit": "%", "digits": 0, "address": { "nodeId": "ns=1;s={prefix}.Echo" }, "limitOp": "<", "limitValue": 40, "limitClear": 45, "twinPart": "face" },
+    { "key": "noise_mm", "label": "Distance noise", "unit": "mm", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.Noise" }, "limitOp": ">", "limitValue": 6, "limitClear": 5, "twinPart": "face" },
+    { "key": "ringdown_ms", "label": "Ring-down time", "unit": "ms", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.Ringdown" }, "limitOp": ">", "limitValue": 2.6, "limitClear": 2.3, "twinPart": "transducer" },
+    { "key": "transducer_temp", "label": "Transducer temperature", "unit": "°C", "digits": 1, "address": { "nodeId": "ns=1;s={prefix}.TransducerTemp" }, "modelFeature": false, "twinPart": "transducer" },
+    { "key": "supply_v", "label": "Supply voltage", "unit": "V", "digits": 2, "address": { "nodeId": "ns=1;s={prefix}.SupplyVolts" }, "modelFeature": false, "limitOp": "<", "limitValue": 21.6, "limitClear": 22, "twinPart": "electronics" }
+  ]
+}

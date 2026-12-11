@@ -18,6 +18,7 @@ export const PROFILE_LABEL: Record<string, string> = {
   'raspberry-pi-4b': 'Raspberry Pi 4B',
   'pcb-sensor': 'Sensor PCB',
   'laser-distance': 'Laser distance sensor',
+  'ultrasonic-level': 'Ultrasonic level sensor',
   custom: 'Custom machine',
 };
 

@@ -20,7 +20,7 @@ import { generateWithMeshy, type GeneratorInput } from './meshy';
 import { autoSpec, isGlb, reconcileSpec, validateParts, type TwinSpec } from './spec';
 
 /** Built-in 3D twins; any other value gets a generated twin. */
-export const BUILTIN_TWINS = ['pump', 'pi', 'pcb', 'laser'];
+export const BUILTIN_TWINS = ['pump', 'pi', 'pcb', 'laser', 'level'];
 
 export interface TwinJob {
   state: 'running' | 'done' | 'failed';

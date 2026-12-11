@@ -192,7 +192,7 @@ export function SettingsTab({
 
       {config.simulated && config.profile === 'pump' && <PumpSimControls machineId={machineId} name={config.name} live={live} />}
       {config.simulated && config.profile === 'raspberry-pi-4b' && <PiSimControls machineId={machineId} live={live} />}
-      {config.simulated && (config.profile === 'pcb-sensor' || config.profile === 'laser-distance') && (
+      {config.simulated && (config.profile === 'pcb-sensor' || config.profile === 'laser-distance' || config.profile === 'ultrasonic-level') && (
         <section className="card sim-card operator-only">
           <SimSwitches machineId={machineId} profile={config.profile} status={live.status} />
         </section>
