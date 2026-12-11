@@ -155,7 +155,7 @@ selector.
 The Pi lab page connects to the broker, locks onto one Pi, and shows its 3D twin (with a "no fan" option), live
 charts, network interfaces, USB devices and top processes, scores it with the Pi model, and can record a healthy
 baseline and train a model for exactly this Pi (`PILAB-<hostname>`). Nothing on the page is invented: every value
-comes from the Pi or the model. The publisher also accepts a Pi's own Python publisher with the same field names.
+comes from the Pi or the model. The page also reads a Pi's own Python publisher that uses the same field names.
 
 ### 5.3 Device emulator (`simulator/src/devices.ts`, OPC UA :4843)
 
