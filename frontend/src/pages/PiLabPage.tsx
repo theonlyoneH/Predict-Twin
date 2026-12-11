@@ -176,13 +176,81 @@ const FIELD_TEXT: Record<string, string> = {
 };
 
 /** "Source: MQTT <topic> · temperature: /sys/…" for the fields a section shows. */
+/** Source names a publisher may send as a plain list, and the fields each one feeds. */
+const SOURCE_FIELDS: Record<string, string[]> = {
+  thermal_zone0: ['cpu_temp'],
+  '/proc/stat': ['cpu_load'],
+  cpufreq: ['cpu_freq'],
+  loadavg: ['load_1m'],
+  '/proc/meminfo': ['mem_used'],
+  statfs: ['disk_used'],
+  vcgencmd: ['core_volts', 'flags'],
+  uptime: ['uptime'],
+  '/sys/class/net': ['ifaces'],
+  '/proc/net/wireless': ['ifaces'],
+  '/sys/bus/usb/devices': ['usb'],
+  ps: ['procs'],
+  'device-tree': ['board'],
+};
+
+const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v));
+const numOrNull = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/**
+ * Accept both publishers: pi-agent's mqttPublish.ts and the Pi's own Python script
+ * (lowercase states, ip lists, bus_port/name/id for USB, sources as a list).
+ */
+function normalizeState(raw: Record<string, unknown>): PiState {
+  const st = { ...raw } as PiState & Record<string, unknown>;
+  if (Array.isArray(raw.ifaces)) {
+    st.ifaces = (raw.ifaces as Record<string, unknown>[]).map((x) => {
+      const ip = Array.isArray(x.ip) ? (x.ip as unknown[]).map(String).join(', ') : str(x.ip);
+      const signal = numOrNull(x.signal_dbm ?? x.wifi_signal_dbm);
+      const name = String(x.name ?? '?');
+      return {
+        name,
+        driver: str(x.driver),
+        state: String(x.state ?? 'unknown').toUpperCase(),
+        mac: str(x.mac),
+        ip: ip || null,
+        wireless: typeof x.wireless === 'boolean' ? x.wireless : /^wlan/.test(name) || x.wifi_signal_dbm != null,
+        signal_dbm: signal,
+      };
+    });
+  }
+  if (Array.isArray(raw.usb)) {
+    st.usb = (raw.usb as Record<string, unknown>[]).map((u) => {
+      const [vid, pid] = String(u.id ?? '').split(':');
+      const name = str(u.product) ?? str(u.name);
+      return {
+        port: String(u.port ?? u.bus_port ?? '?'),
+        bus: numOrNull(u.bus),
+        vendor: str(u.vendor) ?? (vid || null),
+        product_id: str(u.product_id) ?? (pid || null),
+        manufacturer: str(u.manufacturer),
+        product: name,
+        speed_mbps: numOrNull(u.speed_mbps),
+        hub: typeof u.hub === 'boolean' ? u.hub : /hub|host controller/i.test(name ?? '') || /^usb\d+$/.test(String(u.bus_port ?? '')),
+      };
+    });
+  }
+  if (Array.isArray(raw.sources)) {
+    const map: Record<string, string> = {};
+    for (const src of raw.sources as unknown[]) {
+      for (const f of SOURCE_FIELDS[String(src)] ?? []) map[f] = map[f] ? `${map[f]}, ${String(src)}` : String(src);
+    }
+    st.sources = map;
+  }
+  return st;
+}
+
 function Src({ view, fields }: { view: View | null; fields: string[] }) {
   if (!view) return null;
   const stateTopic = view.seen.find((s) => s.role === 'state')?.topic ?? null;
   const parts = fields.map((f) => {
     const own = view.seen.find((s) => s.role === f); // a number topic for this field wins over the state JSON
     const topic = own?.topic ?? stateTopic;
-    const from = own ? 'number topic' : view.state?.sources?.[f] ?? null;
+    const from = own ? 'number topic' : (view.state ? normalizeState(view.state as unknown as Record<string, unknown>).sources?.[f] : null) ?? null;
     return { f, topic, from };
   });
   const topics = [...new Set(parts.map((p) => p.topic).filter(Boolean))];
@@ -481,7 +549,7 @@ export function PiLabPage() {
   }, []);
 
   const samples = useMemo(() => view?.samples ?? [], [view]);
-  const st = view?.state ?? null;
+  const st = useMemo(() => (view?.state ? normalizeState(view.state as unknown as Record<string, unknown>) : null), [view?.state]);
   const lastS = samples[samples.length - 1] ?? null;
   const temp = lastS?.cpu_temp ?? st?.cpu_temp ?? null;
   const load = lastS?.cpu_load ?? st?.cpu_load ?? null;
@@ -602,7 +670,7 @@ export function PiLabPage() {
                     <td style={cell}>{x.driver ?? '—'}</td>
                     <td style={{ ...cell, color: x.state === 'UP' ? 'var(--good)' : 'var(--text-2)', fontWeight: 600 }}>{x.state}</td>
                     <td style={cell}>{x.ip ?? '—'}</td>
-                    <td style={cell}>{x.signal_dbm != null ? `${x.signal_dbm} dBm` : '—'}</td>
+                    <td style={cell}>{x.signal_dbm == null ? '—' : x.signal_dbm < 0 ? `${x.signal_dbm} dBm` : `${x.signal_dbm} (link quality)`}</td>
                   </tr>
                 ))}
               </tbody>
