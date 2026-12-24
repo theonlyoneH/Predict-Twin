@@ -17,6 +17,8 @@ export interface TwinCtx {
   values: Record<string, number | null>;
   knobs: Record<string, unknown>;
   interactive: boolean;
+  /** Reduced motion: no pulses, spins or shaking; a critical part glows steadily. */
+  reduced: boolean;
   setHover: (id: string | null) => void;
   onSelect: (id: string | null) => void;
 }
@@ -78,20 +80,24 @@ export function SMat({
   const tint = level === 'warning' || level === 'critical' ? c.colors[level] : null;
   const base = useMemo(() => new THREE.Color(color), [color]);
   const mixed = useMemo(() => (tint ? base.clone().lerp(new THREE.Color(tint), 0.55) : base), [base, tint]);
+  const highlight = useRef(0);
+  const shown = useRef({ col: '', k: -1 });
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, dt) => {
     const m = ref.current;
     if (!m || emissive) return;
+    // the state colour applies at once; only the hover / selection highlight fades (~150 ms)
     let k = 0;
-    let col = tint ?? '#ffffff';
     if (level === 'warning') k = 0.35;
-    if (level === 'critical') k = 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5));
-    if (active) {
-      k += 0.25;
-      if (!tint) col = '#7fa2ff';
-    }
-    m.emissive.set(col);
-    m.emissiveIntensity = k;
+    if (level === 'critical') k = c.reduced ? 0.7 : 0.45 + 0.35 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5));
+    const goal = active ? 0.25 : 0;
+    highlight.current = c.reduced || Math.abs(goal - highlight.current) < 0.004 ? goal : highlight.current + (goal - highlight.current) * Math.min(1, dt * 18);
+    k += highlight.current;
+    const col = tint ?? '#7fa2ff';
+    if (shown.current.col !== col) m.emissive.set(col);
+    if (shown.current.k !== k) m.emissiveIntensity = k;
+    shown.current.col = col;
+    shown.current.k = k;
   });
 
   return (
@@ -182,9 +188,10 @@ function PinHeader({ cols, rows = 2, pitch = 0.254, position }: { cols: number; 
 }
 
 export function Spinner({ speed, children, axis = 'y' }: { speed: number; children: ReactNode; axis?: 'x' | 'y' | 'z' }) {
+  const { reduced } = useTwin();
   const ref = useRef<THREE.Group>(null);
   useFrame((_, dt) => {
-    if (ref.current) ref.current.rotation[axis] += speed * dt;
+    if (ref.current && !reduced) ref.current.rotation[axis] += speed * dt;
   });
   return <group ref={ref}>{children}</group>;
 }
@@ -285,10 +292,6 @@ function UsbPair({ mz, tongue }: { mz: number; tongue: string }) {
 function Ethernet() {
   const [x, z] = P(76.5, 10.25);
   const front = x + 1.0625;
-  const blink = useRef<THREE.MeshStandardMaterial>(null);
-  useFrame(({ clock }) => {
-    if (blink.current) blink.current.emissiveIntensity = Math.sin(clock.elapsedTime * 11) > 0.2 ? 2 : 0.2;
-  });
   return (
     <group>
       <Box size={[2.125, 1.35, 1.59]} position={[x, Y0 + 0.675, z]} {...METAL} />
@@ -302,7 +305,7 @@ function Ethernet() {
       ))}
       <mesh position={[front + 0.02, Y0 + 1.2, z - 0.62]}>
         <boxGeometry args={[0.02, 0.12, 0.22]} />
-        <meshStandardMaterial ref={blink} color="#ffb000" emissive="#ffb000" emissiveIntensity={1} toneMapped={false} />
+        <meshStandardMaterial color="#ffb000" emissive="#ffb000" emissiveIntensity={1} toneMapped={false} />
       </mesh>
       <mesh position={[front + 0.02, Y0 + 1.2, z + 0.62]}>
         <boxGeometry args={[0.02, 0.12, 0.22]} />
@@ -399,9 +402,9 @@ function HeatGlow({ at }: { at: [number, number] }) {
   const cool = useMemo(() => new THREE.Color('#ffb020'), []);
   const hot = useMemo(() => new THREE.Color('#ff1e10'), []);
   useFrame(({ clock }, dt) => {
-    if (temp != null) shown.current += (temp - shown.current) * Math.min(1, dt * 2);
+    if (temp != null) shown.current += (temp - shown.current) * (c.reduced ? 1 : Math.min(1, dt * 2));
     const t = Math.min(1, Math.max(0, (shown.current - 55) / 25)); // 55 °C: nothing · 80 °C: full red
-    const pulse = t > 0.85 ? 0.12 * Math.sin(clock.elapsedTime * 6) : 0;
+    const pulse = t > 0.85 && !c.reduced ? 0.12 * Math.sin(clock.elapsedTime * 6) : 0;
     if (disc.current) disc.current.scale.setScalar(1.4 + 3.4 * t + pulse);
     if (mat.current) {
       mat.current.opacity = t === 0 ? 0 : 0.3 + 0.65 * t;
@@ -461,10 +464,6 @@ export function PiModel() {
     [],
   );
   const [sx, sz] = PI_SOC;
-  const act = useRef<THREE.MeshStandardMaterial>(null);
-  useFrame(({ clock }) => {
-    if (act.current) act.current.emissiveIntensity = Math.sin(clock.elapsedTime * 7) * Math.sin(clock.elapsedTime * 2.3) > 0.3 ? 2.5 : 0.1;
-  });
   const [lx, lz] = P(38, 44.5);
 
   return (
@@ -513,7 +512,7 @@ export function PiModel() {
       </mesh>
       <mesh position={[P(1.8, 43.5)[0], Y0 + 0.04, P(1.8, 43.5)[1]]}>
         <boxGeometry args={[0.12, 0.08, 0.2]} />
-        <meshStandardMaterial ref={act} color="#2bdc6a" emissive="#2bdc6a" emissiveIntensity={1} toneMapped={false} />
+        <meshStandardMaterial color="#2bdc6a" emissive="#2bdc6a" emissiveIntensity={1} toneMapped={false} />
       </mesh>
 
       {/* heatsink and a 25 mm fan on the SoC */}
@@ -597,6 +596,7 @@ export function MotorModel() {
   const shake = useRef<THREE.Group>(null);
   useFrame(({ clock }) => {
     if (!shake.current) return;
+    if (c.reduced) return void shake.current.position.set(0, 0, 0);
     const a = Math.min(0.06, Math.max(0, (vib - 1.5) * 0.012));
     const t = clock.elapsedTime * 60;
     shake.current.position.set(0, a * Math.sin(t), a * Math.cos(t * 1.3));
@@ -817,13 +817,13 @@ export function LaserModel() {
   useFrame(() => {
     if (dot.current) {
       // the measured spot shakes with the distance noise
-      const j = Math.min(0.12, noise * 0.03);
+      const j = c.reduced ? 0 : Math.min(0.12, noise * 0.03);
       dot.current.position.y = BEAM_Y + (Math.random() - 0.5) * j;
       dot.current.position.z = (Math.random() - 0.5) * j;
       dot.current.scale.setScalar(0.6 + 0.6 * (signal / 100));
     }
     if (dotMat.current) dotMat.current.opacity = 0.35 + 0.65 * (signal / 100);
-    if (smudge.current) smudge.current.opacity += ((dirty ? 0.75 : 0) - smudge.current.opacity) * 0.02;
+    if (smudge.current) smudge.current.opacity += ((dirty ? 0.75 : 0) - smudge.current.opacity) * (c.reduced ? 1 : 0.02);
   });
   const beamOpacity = 0.25 + 0.55 * (power / 100);
 
@@ -952,14 +952,15 @@ export function LevelModel() {
   useFrame(({ clock }, dt) => {
     // the liquid follows the measured level smoothly
     const target = FLOOR + (FACE - BLOCK_U - FLOOR) * Math.min(100, Math.max(0, levelPct ?? 50)) / 100;
-    surf.current += (target - surf.current) * Math.min(1, dt * 2);
+    surf.current += (target - surf.current) * (c.reduced ? 1 : Math.min(1, dt * 2));
     const h = Math.max(0.02, surf.current - FLOOR);
     if (liquid.current) {
       liquid.current.scale.y = h;
       liquid.current.position.y = FLOOR + h / 2;
     }
     // one pulse ~ every 1.2 s: down to the surface (bright), back up as the echo (as strong as the echo)
-    const ph = (clock.elapsedTime / 1.2) % 1;
+    // (reduced motion: the echo stands still halfway up)
+    const ph = c.reduced ? 0.75 : (clock.elapsedTime / 1.2) % 1;
     const down = ph < 0.5;
     const k = down ? ph / 0.5 : (ph - 0.5) / 0.5;
     const y = down ? FACE - (FACE - surf.current) * k : surf.current + (FACE - surf.current) * k;
@@ -969,7 +970,7 @@ export function LevelModel() {
       pulse.current.scale.setScalar(r);
     }
     if (pulseMat.current) pulseMat.current.opacity = (down ? 0.55 * (1 - 0.4 * k) : 0.5 * (echo / 100) * (1 - k)) + 0.02;
-    if (drops.current) drops.current.opacity += ((fogged ? 0.9 : 0) - drops.current.opacity) * 0.03;
+    if (drops.current) drops.current.opacity += ((fogged ? 0.9 : 0) - drops.current.opacity) * (c.reduced ? 1 : 0.03);
   });
 
   const STEEL = { color: '#b9c1ca', metalness: 0.75, roughness: 0.35 };
@@ -1067,7 +1068,7 @@ export function LevelModel() {
       </Part>
 
       {c.interactive && levelPct != null && (
-        <Html position={[1.75, ROOF + 1.25, 0.4]} center zIndexRange={[30, 0]}>
+        <Html position={[-2.7, 2.4, 1.2]} center zIndexRange={[30, 0]}>
           <div className="heat-chip lvl-good">
             <span>Level</span> {levelPct.toFixed(1)} %{dist != null ? ` · ${dist.toFixed(0)} mm` : ''}
           </div>
