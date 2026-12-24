@@ -132,7 +132,7 @@ export function FleetPage() {
             </button>
           ))}
           <Link to="/alerts" className={`plant-stat plant-alerts ${criticalAlerts ? 'has-critical' : openAlerts ? 'has-open' : ''}`}>
-            <span className="plant-num">{openAlerts}</span>
+            <span className="plant-num">{alerts ? openAlerts : '–'}</span>
             <span className="plant-label">
               <IconBell size={14} />
               <span>
@@ -244,7 +244,7 @@ const FleetCard = memo(function FleetCard({ m, spark, seen, onOpen }: { m: Fleet
             <dt>Failure risk</dt>
             <dd className="kpi-value-sm">
               {h?.failureRisk == null || !m.available ? '—' : Math.round(h.failureRisk)}
-              <span className="kpi-unit">%</span>
+              {h?.failureRisk != null && m.available && <span className="kpi-unit">%</span>}
             </dd>
           </div>
           <div>

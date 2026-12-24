@@ -61,7 +61,7 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
           <div className="kpi-label">Failure risk</div>
           <div className={`kpi-value ${score?.failureRisk == null ? 'is-empty' : ''}`}>
             {score?.failureRisk == null ? '—' : Math.round(score.failureRisk)}
-            <span className="kpi-unit">%</span>
+            {score?.failureRisk != null && <span className="kpi-unit">%</span>}
           </div>
           <div className="kpi-help">Health loss and how fast it is falling</div>
         </div>

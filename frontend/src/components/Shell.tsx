@@ -261,7 +261,7 @@ export function PageHeader({
               {crumbs.map((c, i) => (
                 <span key={i}>
                   {c.to ? <Link to={c.to}>{c.label}</Link> : <span aria-current="page">{c.label}</span>}
-                  {i < crumbs.length - 1 && <span className="crumb-sep">/</span>}
+                  {i < crumbs.length - 1 && <span className="crumb-sep" aria-hidden="true">/</span>}
                 </span>
               ))}
             </nav>

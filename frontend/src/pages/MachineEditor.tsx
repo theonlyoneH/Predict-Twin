@@ -757,7 +757,7 @@ function OpcBrowser({ connectionId, existing, onPick }: { connectionId: number; 
             <button className="link-btn inline" onClick={() => setPath(path.slice(0, i + 1))}>
               {p.name}
             </button>
-            {i < path.length - 1 && <span className="crumb-sep">/</span>}
+            {i < path.length - 1 && <span className="crumb-sep" aria-hidden="true">/</span>}
           </span>
         ))}
       </nav>
