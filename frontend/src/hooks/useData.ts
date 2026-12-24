@@ -1,6 +1,7 @@
-import { createContext, createElement, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { onOpenChange, subscribe } from '../live';
+import { healthBand } from '../types';
 import type { Alert, AlertStatus, Connection, FleetMachine, HealthHistoryPoint, HealthResult, LimitsConfig, MachineConfig, ModelInfo, Profile, TimelineEvent } from '../types';
 import { mergeByTs } from './useWebSocket';
 
@@ -97,9 +98,33 @@ function useFleetSource() {
 type FleetState = ReturnType<typeof useFleetSource>;
 const FleetCtx = createContext<FleetState | null>(null);
 
+/** What the shell and page headers show of a machine. Changes far less often than its readings. */
+function summaryKey(machines: FleetMachine[] | null): string {
+  if (!machines) return '';
+  return JSON.stringify(
+    machines.map((m) => {
+      const h = m.latestHealth?.healthPct;
+      return [m.id, m.name, m.location, m.profile, m.available, m.mode, m.modelStatus, m.activeAlerts, m.highestSeverity, h == null ? null : Math.round(h), healthBand(h)];
+    }),
+  );
+}
+const FleetSummaryCtx = createContext<FleetMachine[] | null>(null);
+
 /** One fleet subscription for the whole app (sidebar, machine switcher, fleet page). */
 export function FleetProvider({ children }: { children: ReactNode }) {
-  return createElement(FleetCtx.Provider, { value: useFleetSource() }, children);
+  const fleet = useFleetSource();
+  const key = summaryKey(fleet.machines);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const summary = useMemo(() => fleet.machines, [key]);
+  return createElement(FleetCtx.Provider, { value: fleet }, createElement(FleetSummaryCtx.Provider, { value: summary }, children));
+}
+
+/**
+ * The fleet for names and states only: updates when a name, state, rounded health or alert count changes, not on every
+ * reading. `latestReading` and the unrounded scores in it can be old; use useFleet() for those.
+ */
+export function useFleetSummary(): FleetMachine[] | null {
+  return useContext(FleetSummaryCtx);
 }
 
 export function useFleet(): FleetState {
@@ -110,8 +135,8 @@ export function useFleet(): FleetState {
 
 /** Machine id -> name, from the shared fleet. */
 export function useMachineNames(): Record<number, string> {
-  const { machines } = useFleet();
-  return Object.fromEntries((machines ?? []).map((m) => [m.id, m.name]));
+  const machines = useFleetSummary();
+  return useMemo(() => Object.fromEntries((machines ?? []).map((m) => [m.id, m.name])), [machines]);
 }
 
 /** Machine timeline (alerts, resets, mode changes), refreshed on related live events. */

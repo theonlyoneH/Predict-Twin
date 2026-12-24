@@ -1,7 +1,7 @@
 import { UserChip } from '../auth';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { useAlerts, useFleet } from '../hooks/useData';
+import { useAlerts, useFleetSummary } from '../hooks/useData';
 import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
@@ -9,12 +9,18 @@ import { applyTheme, effectiveTheme } from '../util';
 import { IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
-/** Status dot for a machine: band colour + shape-free label carried by aria/title. */
+/** State of a machine for dots, cards and filters. Without a trained model there is no health to judge: "Learning", never "Healthy". */
 export function machineState(m: FleetMachine): { cls: string; label: string } {
   if (!m.available) return { cls: 'offline', label: 'Offline' };
+  if (m.modelStatus === 'untrained') return { cls: 'learning', label: 'Learning' };
   const b = healthBand(m.latestHealth?.healthPct);
   if (!b) return { cls: 'unknown', label: 'No score yet' };
   return { cls: b, label: b === 'good' ? 'Healthy' : b === 'warning' ? 'Degraded' : 'Critical' };
+}
+
+/** Rounded health for menus; empty when there is no current score. */
+function healthText(m: FleetMachine): string {
+  return m.available && m.modelStatus !== 'untrained' && m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : '';
 }
 
 export function StatusDot({ m }: { m: FleetMachine }) {
@@ -63,7 +69,7 @@ function ThemeSwitch({ compact = false }: { compact?: boolean }) {
 }
 
 function Sidebar() {
-  const { machines } = useFleet();
+  const machines = useFleetSummary();
   const { alerts } = useAlerts();
   const open = alerts?.length ?? 0;
   const critical = alerts?.filter((a) => a.severity === 'critical').length ?? 0;
@@ -110,9 +116,9 @@ function Sidebar() {
         {machines?.map((m) => (
           <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine">
             <StatusDot m={m} />
-            <span className="side-label">{m.name}</span>
+            <span className="side-label" title={m.name}>{m.name}</span>
             <span className="side-meta side-label">
-              {m.available && m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : ''}
+              {healthText(m)}
             </span>
           </NavLink>
         ))}
@@ -278,7 +284,7 @@ export function PageHeader({
 
 /** Dropdown to jump to another machine (keeps the current tab); `[` / `]` step through machines. */
 export function MachineSwitcher({ currentId, tab }: { currentId: number; tab: string }) {
-  const { machines } = useFleet();
+  const machines = useFleetSummary();
   const nav = useNavigate();
   const list = machines ?? [];
   const current = list.find((m) => m.id === currentId);
@@ -324,7 +330,7 @@ export function MachineSwitcher({ currentId, tab }: { currentId: number; tab: st
               <StatusDot m={m} />
               <span className="menu-item-name">{m.name}</span>
               <span className="menu-item-meta">
-                {m.available ? (m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : '—') : 'offline'}
+                {!m.available ? 'offline' : m.modelStatus === 'untrained' ? 'learning' : healthText(m) || '—'}
               </span>
             </button>
           ))}
