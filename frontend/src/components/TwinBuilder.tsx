@@ -386,7 +386,7 @@ export function TwinBuilder({ config, onChanged }: { config: MachineConfig; onCh
                 </div>
                 {info.job.state === 'running' && (
                   <div className="wear-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={info.job.progress}>
-                    <div className="wear-fill progress-fill" style={{ width: `${Math.max(3, info.job.progress)}%` }} />
+                    <div className="wear-fill progress-fill" style={{ transform: `translateX(${Math.max(3, info.job.progress) - 100}%)` }} />
                   </div>
                 )}
               </div>

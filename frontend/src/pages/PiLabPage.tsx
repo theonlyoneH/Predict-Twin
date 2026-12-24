@@ -6,10 +6,11 @@
  * On the Pi: `npm --prefix pi-agent run mqtt -- --url mqtt://<laptop-ip>:1883`. Lives on branch test/pi-lab.
  */
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Area, AreaChart, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { GRID, TOOLTIP, X_AXIS, Y_AXIS } from '../components/chartTheme';
 import { PageHeader } from '../components/Shell';
 import { Button } from '../components/ui';
-import { buildParts, LEVEL_VAR, PI_TEMP_HOT, PI_TEMP_WARN, piTempLevel } from '../components/twin3d/parts';
+import { buildParts, PI_TEMP_HOT, PI_TEMP_WARN, piTempLevel, type Level } from '../components/twin3d/parts';
 import { useFleet } from '../hooks/useData';
 
 const Twin3D = lazy(() => import('../components/twin3d/Twin3D'));
@@ -70,7 +71,9 @@ interface ScoreOut {
   results: { ts: string; health_pct: number; failure_risk: number; early_warning: boolean; anomaly_score: number; warmup?: boolean; deviation_sigma: Record<string, number> | null; contributions: Record<string, number> | null }[];
 }
 
-const STATUS_COLOR: Record<View['status'], string> = { off: 'var(--text-2)', connecting: 'var(--warning)', connected: 'var(--good)', error: 'var(--critical)' };
+type Tone = 'good' | 'warning' | 'critical' | undefined;
+const STATUS_TONE: Record<View['status'], Tone> = { off: undefined, connecting: 'warning', connected: 'good', error: 'critical' };
+const toneOf = (l: Level): Tone => (l === 'none' ? undefined : l);
 const hhmmss = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const ago = (iso: string | null) => {
   if (!iso) return '—';
@@ -78,8 +81,6 @@ const ago = (iso: string | null) => {
   return s < 60 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
 };
 const fmt = (v: number | null | undefined, d = 1, u = '') => (v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(d)}${u ? ` ${u}` : ''}`);
-const cell: React.CSSProperties = { padding: '4px 6px', textAlign: 'left', verticalAlign: 'top' };
-const tbl: React.CSSProperties = { width: '100%', borderCollapse: 'collapse', fontSize: 13 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/pi-lab${path}`, { ...init, headers: { 'Content-Type': 'application/json' } });
@@ -88,31 +89,29 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body;
 }
 
-function Pill({ children, color }: { children: ReactNode; color?: string }) {
-  return (
-    <span style={{ background: 'var(--surface-3)', color, borderRadius: 6, padding: '2px 8px', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>{children}</span>
-  );
+function Pill({ children, tone }: { children: ReactNode; tone?: Tone }) {
+  return <span className={`badge ${tone ?? ''}`}>{children}</span>;
 }
 
 function Section({ title, tag, children, actions }: { title: ReactNode; tag?: ReactNode; children: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="card" style={{ display: 'grid', gap: 12, alignContent: 'start' }}>
+    <section className="card pl-card">
       <div className="chart-head">
-        <div className="chart-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div className="chart-title pl-title">
           {title} {tag}
         </div>
         {actions}
       </div>
       {children}
-    </div>
+    </section>
   );
 }
 
-function Tile({ k, v, color }: { k: string; v: ReactNode; color?: string }) {
+function Tile({ k, v, tone }: { k: string; v: ReactNode; tone?: Tone }) {
   return (
-    <div className="card" style={{ padding: 10 }}>
-      <div className="muted small">{k}</div>
-      <div style={{ fontWeight: 700, fontSize: 18, color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v}</div>
+    <div className="fig">
+      <div className="kpi-label">{k}</div>
+      <div className={`fig-value ${tone ? `tone-${tone}` : ''}`}>{v}</div>
     </div>
   );
 }
@@ -131,20 +130,21 @@ function Mini({ title, data, dataKey, unit, color, domain, refs = [], area = fal
   const last = ([...data].reverse() as Record<string, unknown>[]).find((d) => typeof d[dataKey] === 'number')?.[dataKey] as number | undefined;
   const Chart = area ? AreaChart : LineChart;
   return (
-    <div style={{ display: 'grid', gap: 4 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-        <span className="muted">{title}</span>
+    <div className="mini">
+      <div className="mini-head">
+        <span>{title}</span>
         <strong>{last != null ? `${last.toFixed(digits)} ${unit}` : '—'}</strong>
       </div>
-      <div style={{ height: 120 }}>
+      <div className="mini-body">
         {data.length === 0 ? (
-          <div className="muted small" style={{ display: 'grid', placeItems: 'center', height: '100%', border: '1px dashed var(--border)', borderRadius: 8 }}>No data yet</div>
+          <div className="empty muted small">No data yet</div>
         ) : (
           <ResponsiveContainer>
-            <Chart data={data} margin={{ top: 4, right: 6, bottom: 0, left: -22 }}>
-              <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={30} />
-              <YAxis domain={domain ?? ['auto', 'auto']} tick={{ fontSize: 10 }} />
-              <Tooltip formatter={(v: number) => `${Number(v).toFixed(digits)} ${unit}`} />
+            <Chart data={data} margin={{ top: 4, right: 6, bottom: 0, left: 0 }}>
+              <CartesianGrid {...GRID} />
+              <XAxis dataKey="label" minTickGap={40} {...X_AXIS} />
+              <YAxis domain={domain ?? ['auto', 'auto']} width={40} {...Y_AXIS} />
+              <Tooltip {...TOOLTIP} formatter={(v: number) => `${Number(v).toFixed(digits)} ${unit}`} />
               {refs.map((r) => (
                 <ReferenceLine key={r.y} y={r.y} stroke={r.color} strokeDasharray="4 4" />
               ))}
@@ -255,7 +255,7 @@ function Src({ view, fields }: { view: View | null; fields: string[] }) {
   });
   const topics = [...new Set(parts.map((p) => p.topic).filter(Boolean))];
   return (
-    <div className="muted small" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+    <div className="muted small pl-src">
       <strong>Source:</strong> {topics.length ? <>MQTT {topics.map((t, i) => <code key={t}>{i ? ', ' : ''}{t}</code>)}</> : 'no messages yet'}
       {parts.some((p) => p.from) && (
         <>
@@ -311,9 +311,9 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
   return (
     <Section
       title="MQTT connection"
-      tag={<Pill color={STATUS_COLOR[status]}>● {status}{view?.url && status !== 'off' ? ` · ${view.url}` : ''}</Pill>}
+      tag={<Pill tone={STATUS_TONE[status]}>● {status}{view?.url && status !== 'off' ? ` · ${view.url}` : ''}</Pill>}
       actions={
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="bar-actions">
           <Button size="sm" variant="primary" disabled={busy || !url.trim()} onClick={() => void save(true)}>
             {status === 'off' ? 'Connect' : 'Save & reconnect'}
           </Button>
@@ -325,7 +325,7 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
         </div>
       }
     >
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 10 }}>
+      <div className="pl-broker">
         <label className="field">Broker URL<input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="mqtt://192.168.1.10:1883" /></label>
         <label className="field">Username<input type="text" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="optional" autoComplete="off" /></label>
         <label className="field">
@@ -333,46 +333,46 @@ function ConnectionCard({ view, onSaved }: { view: View | null; onSaved: (v: Vie
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={view?.hasPassword ? '(kept)' : 'optional'} autoComplete="new-password" />
         </label>
       </div>
-      <table style={tbl}>
+      <div className="table-wrap"><table className="data-table">
         <thead>
-          <tr><th style={cell}>Topic (+ and # allowed)</th><th style={cell}>Role</th><th style={cell} /></tr>
+          <tr><th>Topic (+ and # allowed)</th><th>Role</th><th /></tr>
         </thead>
         <tbody>
           {topics.map((t, i) => (
             <tr key={i}>
-              <td style={cell}><input type="text" aria-label="Topic" value={t.topic} onChange={(e) => upd(i, { topic: e.target.value })} placeholder="pi/raspberrypi/cpu_temp" style={{ width: '100%' }} /></td>
-              <td style={cell}>
+              <td><input type="text" aria-label="Topic" value={t.topic} onChange={(e) => upd(i, { topic: e.target.value })} placeholder="pi/raspberrypi/cpu_temp" className="pl-topic" /></td>
+              <td>
                 <select aria-label="Role" value={t.role} onChange={(e) => upd(i, { role: e.target.value as Role })}>
                   {(Object.keys(ROLE_TEXT) as Role[]).map((r) => (
                     <option key={r} value={r}>{ROLE_TEXT[r]}</option>
                   ))}
                 </select>
               </td>
-              <td style={cell}><Button size="sm" variant="ghost" aria-label={`Remove ${t.topic}`} onClick={() => setTopics((ts) => ts.filter((_, j) => j !== i))}>✕</Button></td>
+              <td><Button size="sm" variant="ghost" aria-label={`Remove ${t.topic}`} onClick={() => setTopics((ts) => ts.filter((_, j) => j !== i))}>✕</Button></td>
             </tr>
           ))}
         </tbody>
-      </table>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      </table></div>
+      <div className="bar-actions">
         <Button size="sm" onClick={() => setTopics((ts) => [...ts, { topic: '', role: 'display' }])}>Add topic</Button>
         <span className="muted small">Changes apply on “{status === 'off' ? 'Connect' : 'Save & reconnect'}”.</span>
       </div>
       {view?.lockedHost && (
         <div className="small">
           Following one Pi: <strong>{view.lockedHost}</strong>
-          {view.ignoredHosts.length > 0 && <span style={{ color: 'var(--warning)' }}> · ignoring {view.ignoredHosts.join(', ')}</span>}
+          {view.ignoredHosts.length > 0 && <span className="warn-text"> · ignoring {view.ignoredHosts.join(', ')}</span>}
           <span className="muted"> (reconnect to follow a different Pi)</span>
         </div>
       )}
-      {(err || view?.error) && <div className="small" style={{ color: 'var(--critical)' }}>{err ?? view?.error}</div>}
+      {(err || view?.error) && <div className="banner banner-error small">✕ {err ?? view?.error}</div>}
       {view && view.url && (status === 'connecting' || status === 'error') && (
-        <div className="small" style={{ color: 'var(--warning)' }}>
+        <div className="banner banner-warning small">
           Cannot reach the broker at <code>{view.url}</code> yet. Is it running, and can this computer reach it (ping the host)? A broker on the Pi needs
           the Pi's address, e.g. <code>mqtt://192.168.29.201:1883</code>, and must listen on the network, not only on 127.0.0.1.
         </div>
       )}
       {status === 'connected' && view && view.seen.length === 0 && (
-        <div className="small" style={{ color: 'var(--warning)' }}>
+        <div className="banner banner-warning small">
           Connected to <code>{view.url}</code>, but nothing has arrived on {view.topics.map((t) => t.topic).join(', ') || 'any topic'}. Check that the Pi publishes to this
           broker (not to another one) and that the topic names match, e.g. <code>pi/embedos/state</code>.
         </div>
@@ -421,39 +421,39 @@ function ScorePanel({ samples, own }: { samples: Sample[]; own: View['model'] })
   const drivers = last?.contributions ? Object.entries(last.contributions).sort((a, b) => b[1] - a[1]).slice(0, 5) : [];
 
   return (
-    <Section title="Model score" tag={<Pill color={own ? 'var(--good)' : 'var(--warning)'}>Isolation Forest · {modelName}{out?.model_version ? ` · ${out.model_version}` : ''}</Pill>}>
+    <Section title="Model score" tag={<Pill>Isolation Forest · {modelName}{out?.model_version ? ` · ${out.model_version}` : ''}</Pill>}>
       {samples.length < 5 ? (
         <div className="muted small">Waiting for CPU temperature, load and clock over MQTT (a state topic, or one topic for each).</div>
       ) : err ? (
-        <div className="small" style={{ color: 'var(--critical)' }}>Could not score: {err}</div>
+        <div className="banner banner-error small">✕ Could not score: {err}</div>
       ) : out?.status === 'untrained' ? (
         <div className="muted small">No trained Raspberry Pi model yet: train the Pi machine (its Settings tab → Train model).</div>
       ) : !last ? (
         <div className="muted small">Collecting the first 30 seconds…</div>
       ) : (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
+          <div className="figs">
             <Tile k="Health" v={`${last.health_pct.toFixed(1)} %`} />
             <Tile k="Failure risk" v={`${(last.failure_risk * 100).toFixed(1)} %`} />
             <Tile k="Anomaly score" v={last.anomaly_score.toFixed(3)} />
-            <Tile k="Early warning" v={last.early_warning ? 'yes' : 'no'} color={last.early_warning ? 'var(--critical)' : undefined} />
+            <Tile k="Early warning" v={last.early_warning ? 'yes' : 'no'} tone={last.early_warning ? 'warning' : undefined} />
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16 }}>
+          <div className="pl-two">
             <Mini title="Health score" data={data} dataKey="health" unit="%" color="var(--series-1)" domain={[0, 100]} area />
-            <Mini title="Failure risk" data={data} dataKey="risk" unit="%" color="var(--series-3)" domain={[0, 100]} area />
-            <Mini title="Isolation Forest anomaly score" data={data} dataKey="anomaly" unit="" color="var(--series-7)" digits={3} />
+            <Mini title="Failure risk" data={data} dataKey="risk" unit="%" color="var(--series-2)" domain={[0, 100]} area />
+            <Mini title="Isolation Forest anomaly score" data={data} dataKey="anomaly" unit="" color="var(--series-4)" digits={3} />
             <Mini title="Temperature above expected (for its load)" data={data} dataKey="excess" unit="σ" color="var(--series-5)" refs={[{ y: 2, color: 'var(--warning)' }, { y: 4, color: 'var(--critical)' }]} />
           </div>
           {drivers.length > 0 && (
-            <div style={{ display: 'grid', gap: 4 }}>
-              <div className="muted small">What drives the score now</div>
+            <div className="drivers pl-drivers">
+              <div className="kpi-label">What drives the score now</div>
               {drivers.map(([k, v]) => (
-                <div key={k} style={{ display: 'grid', gridTemplateColumns: '160px 1fr 50px', gap: 8, alignItems: 'center', fontSize: 13 }}>
-                  <span>{k}</span>
-                  <span style={{ height: 6, background: 'var(--surface-3)', borderRadius: 3 }}>
-                    <span style={{ display: 'block', height: 6, width: `${Math.max(1, v * 100)}%`, background: 'var(--series-2)', borderRadius: 3 }} />
+                <div key={k} className="driver-row">
+                  <span className="driver-name">{k}</span>
+                  <span className="driver-val">{(v * 100).toFixed(0)} %</span>
+                  <span className="driver-track" aria-hidden>
+                    <span className="driver-bar" style={{ transform: `translateX(${Math.max(1, v * 100) - 100}%)` }} />
                   </span>
-                  <span>{(v * 100).toFixed(0)} %</span>
                 </div>
               ))}
             </div>
@@ -462,7 +462,7 @@ function ScorePanel({ samples, own }: { samples: Sample[]; own: View['model'] })
             The last {Math.min(samples.length, 600)} MQTT samples, scored every 5 s by the {modelName} model.{' '}
             {own ? 'Trained on this Pi as it runs (no fan), so “normal” means this Pi.' : `${modelName} was trained on another Pi; train this Pi's own model below for a fair score.`}
           </div>
-          <div className="muted small" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+          <div className="muted small pl-src">
             <strong>Source:</strong> MQTT samples (1 per second) → backend <code>/api/pi-lab/score</code> → Python scorer <code>/score</code>, model <code>{modelName}</code>
           </div>
         </>
@@ -494,9 +494,9 @@ function OwnModelCard({ view, onSaved }: { view: View | null; onSaved: (v: View)
   return (
     <Section
       title="This Pi's model"
-      tag={own ? <Pill color="var(--good)">{own.name} · {own.version}</Pill> : <Pill color="var(--warning)">not trained on this Pi yet</Pill>}
+      tag={own ? <Pill tone="good">{own.name} · {own.version}</Pill> : <Pill>not trained on this Pi yet</Pill>}
       actions={
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="bar-actions">
           {b?.recording ? (
             <Button size="sm" disabled={busy} onClick={() => void act('/baseline', { action: 'stop' })}>Stop recording</Button>
           ) : (
@@ -513,25 +513,25 @@ function OwnModelCard({ view, onSaved }: { view: View | null; onSaved: (v: View)
         The model learns how hot <strong>this</strong> Pi runs at each load. Without a fan it runs hotter, so record it as you will use it (no fan, same case) while it goes
         through every load: on the Pi run <code>./baseline.sh</code> (stress-ng at 0/25/50/75/100 %, about 1 h; <code>MINUTES=3 ROUNDS=1 ./baseline.sh</code> for 15 min).
       </div>
-      <div style={{ display: 'grid', gap: 4 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+      <div className="wear">
+        <div className="wear-head">
           <span>
-            {b?.recording ? <span style={{ color: 'var(--critical)', fontWeight: 700 }}>● recording</span> : 'Recorded'} · {rows} samples ({Math.floor(rows / 60)} min)
+            {b?.recording ? <strong>● recording</strong> : 'Recorded'} · {rows} samples ({Math.floor(rows / 60)} min)
           </span>
           <span className="muted">min {b?.minRows ?? 300} · aim for {goal / 60}+ min</span>
         </div>
-        <span style={{ height: 8, background: 'var(--surface-3)', borderRadius: 4 }}>
-          <span style={{ display: 'block', height: 8, width: `${Math.min(100, (rows / goal) * 100)}%`, background: rows >= (b?.minRows ?? 300) ? 'var(--good)' : 'var(--warning)', borderRadius: 4 }} />
-        </span>
+        <div className="wear-track pl-wide">
+          <div className="wear-fill progress-fill" style={{ transform: `translateX(${Math.min(100, (rows / goal) * 100) - 100}%)` }} />
+        </div>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
+      <div className="figs">
         <Tile k="Temperature range" v={b?.tempRange ? `${b.tempRange[0].toFixed(1)} – ${b.tempRange[1].toFixed(1)} °C` : '—'} />
-        <Tile k="Load range" v={b?.loadRange ? `${b.loadRange[0].toFixed(0)} – ${b.loadRange[1].toFixed(0)} %` : '—'} color={b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 ? 'var(--warning)' : undefined} />
+        <Tile k="Load range" v={b?.loadRange ? `${b.loadRange[0].toFixed(0)} – ${b.loadRange[1].toFixed(0)} %` : '—'} tone={b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 ? 'warning' : undefined} />
         <Tile k="Trained" v={own ? `${new Date(own.trainedAt).toLocaleString()}${own.rows ? ` · ${own.rows} samples` : ''}` : '—'} />
       </div>
-      {b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 && <div className="small" style={{ color: 'var(--warning)' }}>The recording covers only a narrow load range; run baseline.sh so the model sees low and high load.</div>}
+      {b?.loadRange && b.loadRange[1] - b.loadRange[0] < 50 && <div className="banner banner-warning small">The recording covers only a narrow load range; run baseline.sh so the model sees low and high load.</div>}
       {!live && !rows && <div className="muted small">Connect to the broker and wait for the Pi's readings first.</div>}
-      {err && <div className="small" style={{ color: 'var(--critical)' }}>{err}</div>}
+      {err && <div className="banner banner-error small">✕ {err}</div>}
     </Section>
   );
 }
@@ -540,7 +540,7 @@ export function PiLabPage() {
   const [view, setView] = useState<View | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [hasFan, setHasFan] = useState(false);
-  const [spin, setSpin] = useState(true);
+  const [spin, setSpin] = useState(false);
   const [resetKey, setResetKey] = useState(0);
 
   useEffect(() => {
@@ -601,22 +601,22 @@ export function PiLabPage() {
   return (
     <>
       <PageHeader title={`Pi lab${host ? ` · ${host}` : ''}`} subtitle={`${st?.board ?? 'Raspberry Pi 4B'} over MQTT, scored by the Isolation Forest model`} />
-      {err && <div className="card small" style={{ color: 'var(--critical)', marginBottom: 16 }}>Backend: {err}</div>}
+      {err && <div className="banner banner-error">✕ Backend: {err}</div>}
       {st && !st.board?.startsWith('Raspberry Pi 4') && (
-        <div className="card small" style={{ color: 'var(--warning)', marginBottom: 16 }}>
+        <div className="banner banner-warning">
           The publisher reports board “{st.board ?? 'unknown'}”, not a Raspberry Pi 4. This page and its model are for a Raspberry Pi 4B.
         </div>
       )}
 
       <ConnectionCard view={view} onSaved={setView} />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: 16, alignItems: 'start', marginTop: 16 }}>
-        <div className="card">
+      <div className="pl-hero">
+        <section className="card pl-card">
           <div className="chart-head">
-            <div className="chart-title" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div className="chart-title pl-title">
               Digital twin {view?.stateAt && <Pill>last message {ago(view.stateAt)}</Pill>}
             </div>
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <div className="twin3d-tools">
               <div className="tool-group" role="group" aria-label="3D view">
                 <button className={`tool ${spin ? 'is-on' : ''}`} aria-pressed={spin} onClick={() => setSpin((x) => !x)} title="Turn the model slowly">
                   Auto-rotate
@@ -625,78 +625,72 @@ export function PiLabPage() {
                   Reset view
                 </button>
               </div>
-              <label className="small" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <label className="mini-check">
                 <input type="checkbox" checked={hasFan} onChange={(e) => setHasFan(e.target.checked)} /> fan fitted
               </label>
-              <span style={{ fontWeight: 700, color: LEVEL_VAR[level] }}>
+              <span className={`pl-live ${toneOf(level) ? `tone-${level}` : ''}`}>
                 {fmt(temp, 1, '°C')} · {fmt(freq, 0, 'MHz')}
               </span>
             </div>
           </div>
-          <div className="twin3d-stage" style={{ marginTop: 10 }}>
+          <div className="twin3d-stage">
             <Suspense fallback={<div className="twin3d-loading">Loading 3D model…</div>}>
               <Twin3D twin="pi" parts={parts} values={values} knobs={{ fanOk: hasFan, noFan: !hasFan }} autoRotate={spin} resetKey={resetKey} />
             </Suspense>
           </div>
-          <div style={{ marginTop: 10 }}>
-            <Src view={view} fields={['cpu_temp', 'cpu_load', 'cpu_freq']} />
-          </div>
-        </div>
+          <Src view={view} fields={['cpu_temp', 'cpu_load', 'cpu_freq']} />
+        </section>
 
         <Section title="CPU">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 10 }}>
-            <Tile k="Temperature" v={fmt(temp, 1, '°C')} color={LEVEL_VAR[level]} />
+          <div className="figs">
+            <Tile k="Temperature" v={fmt(temp, 1, '°C')} tone={toneOf(level)} />
             <Tile k="Min / max" v={lo != null && hi != null ? `${lo.toFixed(1)} / ${hi.toFixed(1)}` : '—'} />
             <Tile k="Swing" v={lo != null && hi != null ? `${(hi - lo).toFixed(1)} °C` : '—'} />
           </div>
           <Mini title="CPU temperature" data={series} dataKey="temp" unit="°C" color="var(--series-1)" refs={[{ y: PI_TEMP_WARN, color: 'var(--warning)' }, { y: PI_TEMP_HOT, color: 'var(--critical)' }]} />
-          <Mini title="CPU load" data={series} dataKey="load" unit="%" color="var(--series-4)" domain={[0, 100]} digits={0} area />
-          <Mini title="CPU clock" data={series} dataKey="freq" unit="MHz" color="var(--series-6)" domain={[0, 2000]} digits={0} />
+          <Mini title="CPU load" data={series} dataKey="load" unit="%" color="var(--series-2)" domain={[0, 100]} digits={0} area />
+          <Mini title="CPU clock" data={series} dataKey="freq" unit="MHz" color="var(--series-3)" domain={[0, 2000]} digits={0} />
           <div className="muted small">Last {series.length} s · amber ≥ {PI_TEMP_WARN} °C, red ≥ {PI_TEMP_HOT} °C, the firmware caps the clock at 80 °C</div>
           <Src view={view} fields={['cpu_temp', 'cpu_load', 'cpu_freq']} />
         </Section>
       </div>
 
-      <div style={{ marginTop: 16 }}>
-        <ScorePanel samples={samples} own={view?.model ?? null} />
-      </div>
+      <ScorePanel samples={samples} own={view?.model ?? null} />
 
-      <div style={{ marginTop: 16 }}>
-        <OwnModelCard view={view} onSaved={setView} />
-      </div>
+      <OwnModelCard view={view} onSaved={setView} />
 
       {st && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10, marginTop: 16 }}>
+        <section className="card pl-card">
+          <div className="figs">
           <Tile k="Memory used" v={fmt(st.mem_used, 1, '%')} />
           <Tile k="Disk used" v={fmt(st.disk_used, 1, '%')} />
           <Tile k="Core voltage" v={fmt(st.core_volts, 3, 'V')} />
           <Tile k="Uptime" v={st.uptime != null ? `${Math.floor(st.uptime / 3600)} h ${Math.floor((st.uptime % 3600) / 60)} min` : '—'} />
-          <Tile k="Firmware flags" v={flags.length ? flags.join(', ') : 'none'} color={flags.length ? 'var(--critical)' : 'var(--good)'} />
-          <div style={{ gridColumn: '1 / -1' }}>
-            <Src view={view} fields={['mem_used', 'disk_used', 'core_volts', 'flags', 'uptime']} />
+          <Tile k="Firmware flags" v={flags.length ? flags.join(', ') : 'none'} tone={flags.length ? 'critical' : undefined} />
           </div>
-        </div>
+          <Src view={view} fields={['mem_used', 'disk_used', 'core_volts', 'flags', 'uptime']} />
+        </section>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 16, marginTop: 16 }}>
+      <div className="pl-two">
         <Section title="Network interfaces" tag={st?.ifaces ? <Pill>{st.ifaces.filter((i) => i.state === 'UP').length} of {st.ifaces.length} up</Pill> : undefined}>
           {!st?.ifaces?.length ? (
             <div className="muted small">Comes with the Pi state topic.</div>
           ) : (
-            <table style={tbl}>
-              <thead><tr><th style={cell}>Name</th><th style={cell}>Driver</th><th style={cell}>State</th><th style={cell}>IP</th><th style={cell}>Signal</th></tr></thead>
+            <div className="table-wrap"><table className="data-table">
+              <thead><tr><th>Name</th><th>Driver</th><th>State</th><th>IP</th><th>Signal</th></tr></thead>
               <tbody>
                 {st.ifaces.map((x) => (
                   <tr key={x.name}>
-                    <td style={cell}><strong>{x.name}</strong>{x.wireless && <span className="muted"> · Wi-Fi</span>}</td>
-                    <td style={cell}>{x.driver ?? '—'}</td>
-                    <td style={{ ...cell, color: x.state === 'UP' ? 'var(--good)' : 'var(--text-2)', fontWeight: 600 }}>{x.state}</td>
-                    <td style={cell}>{x.ip ?? '—'}</td>
-                    <td style={cell}>{x.signal_dbm == null ? '—' : x.signal_dbm < 0 ? `${x.signal_dbm} dBm` : `${x.signal_dbm} (link quality)`}</td>
+                    <td><strong>{x.name}</strong>{x.wireless && <span className="muted"> · Wi-Fi</span>}</td>
+                    <td>{x.driver ?? '—'}</td>
+                    <td className={x.state === 'UP' ? 'ok' : 'muted'}>{x.state}</td>
+                    <td>{x.ip ?? '—'}</td>
+                    <td>{x.signal_dbm == null ? '—' : x.signal_dbm < 0 ? `${x.signal_dbm} dBm` : `${x.signal_dbm} (link quality)`}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
           <Src view={view} fields={['ifaces']} />
         </Section>
@@ -707,77 +701,73 @@ export function PiLabPage() {
           ) : st.usb.length === 0 ? (
             <div className="muted small">No USB devices plugged in.</div>
           ) : (
-            <table style={tbl}>
-              <thead><tr><th style={cell}>Bus-port</th><th style={cell}>Device</th><th style={cell}>ID</th><th style={cell}>Speed</th></tr></thead>
+            <div className="table-wrap"><table className="data-table">
+              <thead><tr><th>Bus-port</th><th>Device</th><th>ID</th><th>Speed</th></tr></thead>
               <tbody>
                 {st.usb.map((u) => (
-                  <tr key={u.port} style={u.hub ? { color: 'var(--text-2)' } : undefined}>
-                    <td style={cell}><code>{u.port}</code></td>
-                    <td style={cell}>{[u.manufacturer, u.product].filter(Boolean).join(' ') || '—'}{u.hub ? ' (hub)' : ''}</td>
-                    <td style={cell}><code>{u.vendor ?? '????'}:{u.product_id ?? '????'}</code></td>
-                    <td style={cell}>{u.speed_mbps != null ? `${u.speed_mbps >= 5000 ? 'USB 3' : u.speed_mbps >= 480 ? 'USB 2' : 'USB 1'} · ${u.speed_mbps} Mb/s` : '—'}</td>
+                  <tr key={u.port} className={u.hub ? 'muted' : undefined}>
+                    <td><code>{u.port}</code></td>
+                    <td>{[u.manufacturer, u.product].filter(Boolean).join(' ') || '—'}{u.hub ? ' (hub)' : ''}</td>
+                    <td><code>{u.vendor ?? '????'}:{u.product_id ?? '????'}</code></td>
+                    <td>{u.speed_mbps != null ? `${u.speed_mbps >= 5000 ? 'USB 3' : u.speed_mbps >= 480 ? 'USB 2' : 'USB 1'} · ${u.speed_mbps} Mb/s` : '—'}</td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
           <Src view={view} fields={['usb']} />
         </Section>
       </div>
 
-      <div style={{ marginTop: 16 }}>
-        <Section title="Running processes" tag={st?.procs?.length ? <Pill>top {st.procs.length} by CPU</Pill> : undefined}>
-          {!st?.procs?.length ? (
-            <div className="muted small">Comes with the Pi state topic.</div>
-          ) : (
-            <table style={tbl}>
-              <thead><tr><th style={cell}>PID</th><th style={cell}>User</th><th style={cell}>Command</th><th style={cell}>%CPU</th><th style={cell}>%MEM</th></tr></thead>
-              <tbody>
-                {st.procs.map((p) => (
-                  <tr key={p.pid}>
-                    <td style={cell}>{p.pid}</td>
-                    <td style={cell}>{p.user}</td>
-                    <td style={cell}><code>{p.cmd}</code></td>
-                    <td style={cell}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <span style={{ display: 'inline-block', width: 60, height: 6, background: 'var(--surface-3)', borderRadius: 3 }}>
-                          <span style={{ display: 'block', width: `${Math.min(100, p.cpu)}%`, height: 6, background: 'var(--series-1)', borderRadius: 3 }} />
-                        </span>
-                        {p.cpu.toFixed(1)}
+      <Section title="Running processes" tag={st?.procs?.length ? <Pill>top {st.procs.length} by CPU</Pill> : undefined}>
+        {!st?.procs?.length ? (
+          <div className="muted small">Comes with the Pi state topic.</div>
+        ) : (
+          <div className="table-wrap"><table className="data-table">
+            <thead><tr><th>PID</th><th>User</th><th>Command</th><th>%CPU</th><th className="num">%MEM</th></tr></thead>
+            <tbody>
+              {st.procs.map((p) => (
+                <tr key={p.pid}>
+                  <td>{p.pid}</td>
+                  <td>{p.user}</td>
+                  <td><code>{p.cmd}</code></td>
+                  <td>
+                    <span className="pl-bar">
+                      <span className="driver-track" aria-hidden>
+                        <span className="driver-bar" style={{ transform: `translateX(${Math.min(100, p.cpu) - 100}%)` }} />
                       </span>
-                    </td>
-                    <td style={cell}>{p.mem.toFixed(1)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          <Src view={view} fields={['procs']} />
-        </Section>
-      </div>
+                      {p.cpu.toFixed(1)}
+                    </span>
+                  </td>
+                  <td className="num">{p.mem.toFixed(1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+        <Src view={view} fields={['procs']} />
+      </Section>
 
-      <div style={{ marginTop: 16 }}>
-        <Section title="Topics" tag={view?.seen.length ? <Pill>{view.seen.length} receiving</Pill> : undefined}>
-          {!view?.seen.length ? (
-            <div className="muted small">No messages yet on the subscribed topics.</div>
-          ) : (
-            <table style={tbl}>
-              <thead><tr><th style={cell}>Topic</th><th style={cell}>Role</th><th style={cell}>Last message</th><th style={cell}>When</th><th style={cell}>Count</th></tr></thead>
-              <tbody>
-                {view.seen.map((s) => (
-                  <tr key={`${s.role}|${s.topic}`}>
-                    <td style={cell}><code>{s.topic}</code></td>
-                    <td style={cell}>{ROLE_TEXT[s.role]}</td>
-                    <td style={{ ...cell, maxWidth: 480 }}><code style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.payload}</code></td>
-                    <td style={cell}>{ago(s.at)}</td>
-                    <td style={cell}>{s.count}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Section>
-      </div>
+      <Section title="Topics" tag={view?.seen.length ? <Pill>{view.seen.length} receiving</Pill> : undefined}>
+        {!view?.seen.length ? (
+          <div className="muted small">No messages yet on the subscribed topics.</div>
+        ) : (
+          <div className="table-wrap"><table className="data-table">
+            <thead><tr><th>Topic</th><th>Role</th><th>Last message</th><th>When</th><th className="num">Count</th></tr></thead>
+            <tbody>
+              {view.seen.map((s) => (
+                <tr key={`${s.role}|${s.topic}`}>
+                  <td><code>{s.topic}</code></td>
+                  <td>{ROLE_TEXT[s.role]}</td>
+                  <td className="pl-payload"><code>{s.payload}</code></td>
+                  <td>{ago(s.at)}</td>
+                  <td className="num">{s.count}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table></div>
+        )}
+      </Section>
     </>
   );
 }

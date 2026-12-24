@@ -6,7 +6,7 @@ import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
 import { applyTheme, effectiveTheme } from '../util';
-import { IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
+import { BrandMark, IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
 /** State of a machine for dots, cards and filters. Without a trained model there is no health to judge: "Learning", never "Healthy". */
@@ -76,11 +76,7 @@ function Sidebar() {
   return (
     <aside className="sidebar" aria-label="Main navigation">
       <Link to="/" className="brand">
-        <span className="brand-mark" aria-hidden>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 13h4l2.5-6 4 11 2.5-5H21" />
-          </svg>
-        </span>
+        <BrandMark />
         <span className="brand-text side-label">
           <span className="brand-name">Predict-Twin</span>
           <span className="brand-sub">Machine health</span>

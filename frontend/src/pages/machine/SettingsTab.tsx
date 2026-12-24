@@ -244,8 +244,8 @@ function ModelCard({ machineId, name }: { machineId: number; name: string }) {
     <section className="card">
       <div className="section-bar">
         <h2 className="section-title">Health model</h2>
-        <span className={`badge ${ready ? 'good' : info.status === 'untrained' ? 'warning' : ''}`}>
-          {ready ? '✓ Scoring' : info.status === 'untrained' ? '▲ Learning' : '— Unknown'}
+        <span className={`badge ${ready ? 'good' : info.status === 'untrained' ? 'learning' : ''}`}>
+          {ready ? '✓ Scoring' : info.status === 'untrained' ? '… Learning' : '— Unknown'}
         </span>
       </div>
       {ready ? (
@@ -268,7 +268,7 @@ function ModelCard({ machineId, name }: { machineId: number; name: string }) {
           </span>
         </div>
         <div className="wear-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
-          <div className="wear-fill progress-fill" style={{ width: `${pct}%` }} />
+          <div className="wear-fill progress-fill" style={{ transform: `translateX(${pct - 100}%)` }} />
         </div>
       </div>
       {info.help && <p className="muted small">{info.help}</p>}
@@ -322,6 +322,7 @@ function PumpSimControls({ machineId, name, live }: { machineId: number; name: s
     <section className="card sim-card operator-only">
       <div className="section-bar">
         <h2 className="section-title">Simulation controls</h2>
+        <span className="spacer" />
         {mode && (
           <span className={`badge ${mode.cls}`}>
             {mode.icon} {mode.label}
@@ -353,7 +354,6 @@ function PumpSimControls({ machineId, name, live }: { machineId: number; name: s
           Reset (replace part)
         </Button>
         <Button
-          variant="danger"
           icon={<IconWarning />}
           disabled={disabled || status?.mode === 'failed'}
           onClick={async () => {
@@ -389,7 +389,7 @@ function PumpSimControls({ machineId, name, live }: { machineId: number; name: s
             <span className="wear-val">{(wear * 100).toFixed(0)} %</span>
           </div>
           <div className="wear-track" role="meter" aria-label="Hidden wear" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(wear * 100)}>
-            <div className="wear-fill" style={{ width: `${wear * 100}%` }} />
+            <div className="wear-fill" style={{ transform: `translateX(${Math.min(100, wear * 100) - 100}%)` }} />
           </div>
           <div className="muted small">Not visible on a real machine; the model never sees it.</div>
         </div>
@@ -417,7 +417,7 @@ function PiSimControls({ machineId, live }: { machineId: number; live: ReturnTyp
         This Pi is the agent’s <span className="mono">--simulate</span> mode. On a real Pi you would unplug the fan or use a weak charger instead.
       </p>
       <div className="sim-actions">
-        <Button variant={fanOk ? 'danger' : 'primary'} disabled={disabled} onClick={() => run(fanOk ? 'Fan stopped' : 'Fan running', () => api.knob(machineId, 'fanOk', !fanOk))}>
+        <Button variant={fanOk ? 'secondary' : 'primary'} disabled={disabled} onClick={() => run(fanOk ? 'Fan stopped' : 'Fan running', () => api.knob(machineId, 'fanOk', !fanOk))}>
           {fanOk ? 'Break the fan' : 'Fix the fan'}
         </Button>
         <Button disabled={disabled} onClick={() => run(uv ? 'Power supply OK' : 'Weak power supply', () => api.knob(machineId, 'underVoltage', !uv))}>

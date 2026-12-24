@@ -78,7 +78,7 @@ export function MachinesPage() {
       <section className="card table-card">
         <div className="table-wrap">
           {!machines ? (
-            <div style={{ padding: 16 }}>
+            <div className="pad">
               <Skeleton height={120} />
             </div>
           ) : machines.length === 0 ? (
@@ -121,14 +121,14 @@ export function MachinesPage() {
                         {!m.enabled ? (
                           'Disabled'
                         ) : f ? (
-                          <>
+                          <span className="status-cell">
                             <StatusDot m={f} /> {f.available ? `seen ${timeAgo(f.latestReading?.ts)}` : 'not reachable'}
-                          </>
+                          </span>
                         ) : (
                           '—'
                         )}
                       </td>
-                      <td>{!m.enabled ? '—' : f?.modelStatus === 'ready' ? '✓ scoring' : f?.modelStatus === 'untrained' ? '▲ learning' : '—'}</td>
+                      <td>{!m.enabled ? '—' : f?.modelStatus === 'ready' ? '✓ scoring' : f?.modelStatus === 'untrained' ? '… learning' : '—'}</td>
                       <td>
                         <div className="row-actions admin-only">
                           <Button size="sm" onClick={() => nav(`/machines/${m.id}/edit`)}>

@@ -127,8 +127,8 @@ function useThemeColors() {
   }, [tick]);
 }
 
-/** How much further away the camera starts on a stage narrower than 5:4, so the model still fits. */
-const fitFactor = (aspect: number) => Math.min(1.9, Math.max(1, 1.25 / aspect));
+/** How much further away the camera starts on a stage narrower than 3:2, so the model still fits. */
+const fitFactor = (aspect: number) => Math.min(1.9, Math.max(1, 1.5 / aspect));
 const RESET_MS = 280;
 const easeOut = (t: number) => 1 - (1 - t) ** 4;
 
