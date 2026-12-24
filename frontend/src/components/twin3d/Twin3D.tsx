@@ -34,7 +34,7 @@ const VIEWS: Record<Kind, View> = {
     lift: 0.2,
     maxPolar: Math.PI,
     model: PiModel,
-    thumbScale: 1,
+    thumbScale: 0.82,
     labels: { soc: [-0.5, 0.35, 1.35], cooling: [-3.0, 1.05, 1.6], ram: [0.25, 0.55, -0.1], power: [-3.13, 0.75, 3.35], sd: [-4.75, -0.25, 0] },
     notes: [
       { text: 'Gigabit Ethernet', at: [4.6, 1.85, -1.78] },
@@ -71,7 +71,7 @@ const VIEWS: Record<Kind, View> = {
     lift: 0,
     maxPolar: Math.PI * 0.55,
     model: LaserModel,
-    thumbScale: 0.8,
+    thumbScale: 0.95,
     labels: { optics: [-0.3, 1.25, 0.75], laser: [-0.4, 3.25, 0.3], electronics: [-2.6, 3.4, 0] },
     notes: [{ text: 'Target · 500 mm', at: [4.5, 3.45, 0] }],
   },
@@ -81,7 +81,7 @@ const VIEWS: Record<Kind, View> = {
     lift: 0,
     maxPolar: Math.PI * 0.55,
     model: LevelModel,
-    thumbScale: 0.72,
+    thumbScale: 0.85,
     labels: { face: [0.95, 4.25, 0.95], transducer: [-0.95, 5.55, 0.4], electronics: [-0.4, 6.65, 0], tank: [2.25, 1.3, 1.2] },
     notes: [
       { text: 'Inlet', at: [-2.2, 5.95, -0.6] },

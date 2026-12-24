@@ -1,13 +1,14 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEVERITY } from '../components/Alerts';
 import { HealthReadout, Sparkline } from '../components/Gauges';
 import { IconBell, IconGrid, IconList, IconSearch } from '../components/icons';
-import { reason } from '../components/MachineState';
+import { reason, StateChip } from '../components/MachineState';
 import { machineState, PageHeader, StatusDot } from '../components/Shell';
 import { EmptyState, Segmented, Skeleton } from '../components/ui';
 import { useAlerts, useFleet, type SparkPoint } from '../hooks/useData';
 import type { FleetMachine } from '../types';
+import { useStateCue } from '../motion';
 import { timeAgo } from '../util';
 import { buildParts, HAS_3D, twinKind } from '../components/twin3d/parts';
 
@@ -33,9 +34,13 @@ const SORTERS: Record<Sort, (a: FleetMachine, b: FleetMachine) => number> = {
   name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
   alerts: (a, b) => b.activeAlerts - a.activeAlerts || key(a) - key(b),
 };
+const NO_SPARK: SparkPoint[] = [];
+/** The cards come in one after another once per visit, not on every return to this page. */
+let introPlayed = false;
 function key(m: FleetMachine): number {
   if (!m.available) return 1000;
-  return m.latestHealth?.healthPct ?? 500;
+  // no model: its old score says nothing
+  return m.modelStatus === 'untrained' ? 500 : (m.latestHealth?.healthPct ?? 500);
 }
 
 export function FleetPage() {
@@ -43,6 +48,11 @@ export function FleetPage() {
   const { alerts } = useAlerts();
   const nav = useNavigate();
   const now = useNow();
+  const open = useCallback((id: number) => nav(`/machines/${id}`), [nav]);
+  const [intro] = useState(() => !introPlayed);
+  useEffect(() => {
+    if (machines) introPlayed = true;
+  }, [machines]);
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const status = (params.get('status') ?? 'all') as StatusFilter;
@@ -55,7 +65,7 @@ export function FleetPage() {
     setParams(p, { replace: true });
   };
 
-  const counts = { good: 0, warning: 0, critical: 0, offline: 0, unknown: 0 } as Record<string, number>;
+  const counts = { good: 0, warning: 0, critical: 0, offline: 0, learning: 0, unknown: 0 } as Record<string, number>;
   for (const m of machines ?? []) counts[machineState(m).cls]++;
   const openAlerts = alerts?.length ?? 0;
   const criticalAlerts = alerts?.filter((a) => a.severity === 'critical').length ?? 0;
@@ -65,6 +75,7 @@ export function FleetPage() {
     .filter((m) => !q || `${m.name} ${m.location ?? ''}`.toLowerCase().includes(q.toLowerCase()))
     .sort(SORTERS[sort]);
 
+  const noScore = counts.learning + counts.unknown;
   const tiles: { key: StatusFilter; label: string; value: number }[] = [
     { key: 'good', label: 'Healthy', value: counts.good },
     { key: 'warning', label: 'Degraded', value: counts.warning },
@@ -103,12 +114,13 @@ export function FleetPage() {
             tiles
               .filter((t) => t.value > 0)
               .map((t) => <span key={t.key} className={`plant-seg seg-${t.key}`} style={{ flexGrow: t.value }} />)}
+          {noScore > 0 && <span className="plant-seg seg-learning" style={{ flexGrow: noScore }} />}
         </div>
         <div className="plant-row">
           {tiles.map((t) => (
             <button
               key={t.key}
-              className={`plant-stat stat-${t.key} ${status === t.key ? 'is-on' : ''}`}
+              className={`plant-stat stat-${t.key} ${t.value ? '' : 'is-zero'} ${status === t.key ? 'is-on' : ''}`}
               aria-pressed={status === t.key}
               onClick={() => set('status', status === t.key ? 'all' : t.key, 'all')}
               title={status === t.key ? 'Show all machines' : `Show only ${t.label.toLowerCase()} machines`}
@@ -157,15 +169,10 @@ export function FleetPage() {
         <section className="fleet-grid" aria-busy="true">
           {[0, 1, 2].map((i) => (
             <div key={i} className="card fleet-card">
-              <Skeleton height={22} width="40%" />
-              <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-                <Skeleton height={96} width={96} radius={48} />
-                <div style={{ flex: 1, display: 'grid', gap: 8 }}>
-                  <Skeleton height={14} width="60%" />
-                  <Skeleton height={26} width="40%" />
-                </div>
-              </div>
-              <Skeleton height={40} />
+              <Skeleton height={44} width="55%" />
+              <Skeleton height={160} />
+              <Skeleton height={92} />
+              <Skeleton height={104} />
             </div>
           ))}
         </section>
@@ -183,42 +190,40 @@ export function FleetPage() {
           {machines.length ? 'Try another status or search term.' : 'Enable machines in the database to see them here.'}
         </EmptyState>
       ) : view === 'grid' ? (
-        <section className="fleet-grid">
+        <section className={`fleet-grid ${intro ? 'is-intro' : ''}`}>
           {shown.map((m) => (
-            <FleetCard key={m.id} m={m} spark={sparks[m.id] ?? []} now={now} onOpen={() => nav(`/machines/${m.id}`)} />
+            <FleetCard key={m.id} m={m} spark={sparks[m.id] ?? NO_SPARK} seen={timeAgo(m.latestReading?.ts, now)} onOpen={open} />
           ))}
         </section>
       ) : (
-        <FleetTable machines={shown} now={now} onOpen={(id) => nav(`/machines/${id}`)} />
+        <FleetTable machines={shown} now={now} onOpen={open} />
       )}
     </>
   );
 }
 
-function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoint[]; now: number; onOpen: () => void }) {
+const FleetCard = memo(function FleetCard({ m, spark, seen, onOpen }: { m: FleetMachine; spark: SparkPoint[]; seen: string; onOpen: (id: number) => void }) {
   const st = machineState(m);
+  const cue = useStateCue(st.cls);
   const badge = m.mode ? MODE_BADGE[m.mode] : undefined;
-  const h = m.latestHealth;
+  // no model yet: an old score must not make the machine look judged
+  const h = m.modelStatus === 'untrained' ? null : m.latestHealth;
   return (
-    <article className={`card fleet-card edge-${st.cls}`}>
-      <button className="card-link" onClick={onOpen} aria-label={`Open ${m.name}`} />
+    <article className={`card fleet-card edge-${st.cls} ${cue}`}>
+      <button className="card-link" onClick={() => onOpen(m.id)} aria-label={`Open ${m.name}`} />
       <div className="fleet-card-head">
-        <div>
+        <div className="fleet-id">
           <div className="fleet-name">{m.name}</div>
           <div className="muted small">
             {[m.location, PROFILE_LABEL[m.profile ?? ''] ?? m.profile].filter(Boolean).join(' · ') || '—'}
           </div>
         </div>
         <div className="badges">
-          {!m.available ? (
-            <span className="badge">Offline</span>
-          ) : (
-            badge &&
-            m.mode !== 'normal' && (
-              <span className={`badge ${badge.cls}`}>
-                {badge.icon} {badge.label}
-              </span>
-            )
+          <StateChip m={m} />
+          {m.available && badge && m.mode !== 'normal' && (
+            <span className={`badge ${badge.cls}`}>
+              {badge.icon} {badge.label}
+            </span>
           )}
           {m.activeAlerts > 0 && m.highestSeverity && (
             <span className={`badge sev-${m.highestSeverity}`}>
@@ -230,7 +235,7 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
       <FleetThumb m={m} />
       <div className="fleet-card-body">
         <HealthReadout
-          value={m.available && m.modelStatus !== 'untrained' ? h?.healthPct : null}
+          value={m.available ? h?.healthPct : null}
           label="Health"
           note={!m.available ? 'No signal' : m.modelStatus === 'untrained' ? 'Learning' : 'Waiting'}
         />
@@ -252,13 +257,13 @@ function FleetCard({ m, spark, now, onOpen }: { m: FleetMachine; spark: SparkPoi
       <div className="fleet-spark">
         <div className="spark-head">
           <span>Health, last 10 min</span>
-          <span>Seen {timeAgo(m.latestReading?.ts, now)}</span>
+          <span>Seen {seen}</span>
         </div>
-        <Sparkline points={spark} />
+        <Sparkline points={m.modelStatus === 'untrained' ? NO_SPARK : spark} />
       </div>
     </article>
   );
-}
+});
 
 function FleetTable({ machines, now, onOpen }: { machines: FleetMachine[]; now: number; onOpen: (id: number) => void }) {
   return (
@@ -280,9 +285,9 @@ function FleetTable({ machines, now, onOpen }: { machines: FleetMachine[]; now: 
           <tbody>
             {machines.map((m) => {
               const st = machineState(m);
-              const h = m.latestHealth;
+              const h = m.modelStatus === 'untrained' ? null : m.latestHealth;
               return (
-                <tr key={m.id} className="row-link" onClick={() => onOpen(m.id)}>
+                <tr key={m.id} className={`row-link ${m.available ? '' : 'is-offline'}`} onClick={() => onOpen(m.id)}>
                   <td>
                     <Link to={`/machines/${m.id}`} onClick={(e) => e.stopPropagation()}>
                       {m.name}
@@ -290,11 +295,13 @@ function FleetTable({ machines, now, onOpen }: { machines: FleetMachine[]; now: 
                     <div className="muted small">{m.location}</div>
                   </td>
                   <td className="nowrap">
-                    <StatusDot m={m} /> {st.label}
+                    <span className="status-cell">
+                      <StatusDot m={m} /> {st.label}
+                    </span>
                   </td>
                   <td className="num">{m.available && h?.healthPct != null ? `${Math.round(h.healthPct)} %` : '—'}</td>
                   <td className="num">{m.available && h?.failureRisk != null ? `${Math.round(h.failureRisk)} %` : '—'}</td>
-                  <td>{h?.earlyWarning ? '▲ Active' : h ? '✓ None' : '—'}</td>
+                  <td className="nowrap">{!m.available || !h ? '—' : h.earlyWarning ? <strong className="warn-text">▲ Active</strong> : '✓ None'}</td>
                   <td className="muted">{reason(m)}</td>
                   <td className="num">{m.activeAlerts || '—'}</td>
                   <td className="nowrap muted">{timeAgo(m.latestReading?.ts, now)}</td>
@@ -308,7 +315,7 @@ function FleetTable({ machines, now, onOpen }: { machines: FleetMachine[]; now: 
   );
 }
 
-/** Small turning 3D model of the machine, tinted by part state. */
+/** Small 3D view of the machine, tinted by part state. */
 function FleetThumb({ m }: { m: FleetMachine }) {
   const spec = m.twinSpec ?? null;
   const twin = twinKind(m.twin, spec);

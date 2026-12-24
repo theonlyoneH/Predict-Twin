@@ -30,6 +30,7 @@ export function AlertsTab({ machineId, name }: { machineId: number; name: string
         showMachine={false}
         selectable
         filename={`${name}-alerts-${filter}.csv`}
+        emptyTitle={filter === 'open' ? undefined : 'Nothing to show'}
         emptyText={filter === 'open' ? 'No open alerts. This machine is running without warnings.' : 'No alerts.'}
       />
     </section>

@@ -87,11 +87,11 @@ function Sidebar() {
         </span>
       </Link>
       <nav className="side-nav">
-        <NavLink to="/" end className="side-link">
+        <NavLink to="/" end className="side-link" title="Fleet">
           <IconFleet />
           <span className="side-label">Fleet</span>
         </NavLink>
-        <NavLink to="/alerts" className="side-link">
+        <NavLink to="/alerts" className="side-link" title="Alerts">
           <IconBell />
           <span className="side-label">Alerts</span>
           {open > 0 && (
@@ -100,23 +100,23 @@ function Sidebar() {
             </span>
           )}
         </NavLink>
-        <NavLink to="/machines" end className="side-link">
+        <NavLink to="/machines" end className="side-link" title="Manage machines">
           <IconSettings />
           <span className="side-label">Manage machines</span>
         </NavLink>
-        <NavLink to="/users" className="side-link admin-only">
+        <NavLink to="/users" className="side-link admin-only" title="Users">
           <IconUsers />
           <span className="side-label">Users</span>
         </NavLink>
-        <NavLink to="/system" className="side-link admin-only">
+        <NavLink to="/system" className="side-link admin-only" title="System">
           <IconDatabase />
           <span className="side-label">System</span>
         </NavLink>
         <div className="side-section side-label">Machines</div>
         {machines?.map((m) => (
-          <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine">
+          <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine" title={m.name}>
             <StatusDot m={m} />
-            <span className="side-label" title={m.name}>{m.name}</span>
+            <span className="side-label">{m.name}</span>
             <span className="side-meta side-label">
               {healthText(m)}
             </span>

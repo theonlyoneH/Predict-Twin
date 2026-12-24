@@ -73,6 +73,7 @@ export function AlertsPage() {
           names={names}
           selectable
           filename={`alerts-${status}-${since}.csv`}
+          emptyTitle={status === 'open' ? undefined : 'Nothing to show'}
           emptyText={status === 'open' ? 'No open alerts across the fleet.' : 'No alerts match these filters.'}
         />
       </section>

@@ -28,7 +28,7 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
   const now = latest ? Date.parse(latest.ts) : Date.now();
   const known = useFleetSummary()?.find((m) => m.id === machineId);
   const untrained = (status?.modelStatus ?? known?.modelStatus) === 'untrained';
-  const offline = status != null && (!status.connected || !status.available);
+  const offline = status ? !status.connected || !status.available : known?.available === false;
   const machine = useMemo(
     () =>
       known

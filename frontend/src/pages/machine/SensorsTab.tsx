@@ -10,6 +10,8 @@ import { sensorLimit, type LiveReading, type MachineConfig } from '../../types';
 import { downloadCsv, fmtDateTime } from '../../util';
 import { sensorColor } from '../MachinePage';
 
+const NO_ROWS: LiveReading[] = [];
+
 /** Live: the socket buffer. Longer ranges: server-side buckets, refreshed every 15 s. */
 function useReadings(machineId: number, range: Range, liveRows: LiveReading[]) {
   const [rows, setRows] = useState<LiveReading[] | null>(null);
@@ -29,7 +31,7 @@ function useReadings(machineId: number, range: Range, liveRows: LiveReading[]) {
       window.clearInterval(t);
     };
   }, [machineId, range]);
-  return range === 'live' ? liveRows : (rows ?? []);
+  return range === 'live' ? liveRows : (rows ?? NO_ROWS);
 }
 
 const fmt = (v: number | null | undefined, digits: number) => (v == null ? '—' : v.toFixed(digits));
@@ -116,7 +118,7 @@ export function SensorsTab({
       {view === 'chart' ? (
         <div className="charts">
           {sensors.map((s) => (
-            <SensorChart key={s.key} meta={s} limit={sensorLimit(s)} data={rows} color={sensorColor(analog.indexOf(s) >= 0 ? analog.indexOf(s) : 7)} />
+            <SensorChart key={s.key} meta={s} limit={sensorLimit(s)} data={rows} span={range === 'live' ? undefined : RANGES[range].label} color={sensorColor(analog.indexOf(s) >= 0 ? analog.indexOf(s) : 7)} />
           ))}
         </div>
       ) : (
