@@ -1,9 +1,9 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { HealthResult, LiveReading, MachineConfig, MachineStatus } from '../types';
 import { useAuth } from '../auth';
 import { hasSimSwitches, SimSwitches } from './SimSwitches';
 import { snapshotSaver } from './twin3d/snapshot';
-import { buildParts, featureLabel, HAS_3D, LEVEL_TEXT, LEVEL_VAR, twinKind, type Level } from './twin3d/parts';
+import { buildParts, featureLabel, HAS_3D, LEVEL_TEXT, twinKind, type Level } from './twin3d/parts';
 
 const Twin3D = lazy(() => import('./twin3d/Twin3D'));
 
@@ -16,6 +16,8 @@ interface Props {
   config: MachineConfig | null;
   status?: MachineStatus | null;
   untrained?: boolean;
+  /** The machine's state, on top of the panel. */
+  head?: ReactNode;
 }
 
 const LEGEND: [Level, string][] = [
@@ -24,7 +26,7 @@ const LEGEND: [Level, string][] = [
   ['critical', 'abnormal / over limit'],
 ];
 
-export function MachineTwin({ health, reading, scorerDown, config, status = null, untrained = false }: Props) {
+export function MachineTwin({ health, reading, scorerDown, config, status = null, untrained = false, head }: Props) {
   const sensors = config?.sensors ?? [];
   const values = reading?.values ?? {};
   const scored = !scorerDown && !!health;
@@ -37,26 +39,41 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
   const [spin, setSpin] = useState(false);
   const [resetKey, setResetKey] = useState(0);
 
-  const contrib = health?.contributions ?? null;
-  const sorted = contrib ? Object.entries(contrib).sort((a, b) => b[1] - a[1]) : [];
   const waiting = scorerDown || (!health && !untrained);
   const learning = untrained && !scorerDown;
   const is3d = HAS_3D(twin);
   const sel = parts.find((p) => p.id === selected) ?? null;
+  // Opening a part from the list removes the button that had focus: follow it into the details, and back.
+  const fromList = useRef<string | null>(null);
+  const sideRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const id = fromList.current;
+    if (!id) return;
+    if (selected) sideRef.current?.querySelector<HTMLElement>('.inspector .tool')?.focus({ preventScroll: true });
+    else {
+      sideRef.current?.querySelector<HTMLElement>(`[data-part="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+      fromList.current = null;
+    }
+  }, [selected]);
   const showSim = hasSimSwitches(config?.profile, config?.simulated) && config;
 
   return (
-    <div className="card twin3d-card">
+    <section className="card twin3d-card" aria-label="Digital twin">
+      {head}
       <div className="chart-head">
         <div>
           <div className="chart-title">Digital twin</div>
-          {is3d && <div className="muted small">Drag to rotate · scroll to zoom · click a part</div>}
+          {is3d ? (
+            <div className="muted small">Drag to rotate · scroll to zoom · click a part</div>
+          ) : (
+            <div className="muted small">Each tile is one sensor, coloured by its state</div>
+          )}
         </div>
         <div className="twin3d-tools">
           <div className="legend small" aria-label="Colour key">
             {LEGEND.map(([l, t]) => (
               <span key={l}>
-                <i className="lg-dot" style={{ background: LEVEL_VAR[l] }} /> {t}
+                <i className={`dot dot-${l}`} /> {t}
               </span>
             ))}
           </div>
@@ -100,7 +117,8 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
             {waiting && <div className="twin3d-badge">{scorerDown ? 'Scoring unavailable' : 'Waiting for the first health score…'}</div>}
           </div>
 
-          <aside className="twin3d-side">
+          <aside className={`twin3d-side ${sel ? `has-part lvl-${sel.level}` : ''}`}>
+            <div className="twin3d-parts" key={sel?.id ?? 'list'} ref={sideRef}>
             {sel ? (
               <div className="inspector">
                 <div className="inspector-head">
@@ -131,7 +149,14 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
                 <ul className="part-list">
                   {parts.map((p) => (
                     <li key={p.id}>
-                      <button className="part-btn" onClick={() => setSelected(p.id)}>
+                      <button
+                        className="part-btn"
+                        data-part={p.id}
+                        onClick={() => {
+                          fromList.current = p.id;
+                          setSelected(p.id);
+                        }}
+                      >
                         <span className={`dot dot-${p.level === 'none' ? 'offline' : p.level}`} aria-hidden />
                         <span className="part-name">{p.name}</span>
                         <span className="part-val">{p.rows[0]?.value}</span>
@@ -141,6 +166,7 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
                 </ul>
               </div>
             )}
+            </div>
             {showSim && <SimSwitches machineId={config.id} profile={config.profile} status={status} />}
           </aside>
         </div>
@@ -158,26 +184,30 @@ export function MachineTwin({ health, reading, scorerDown, config, status = null
           ))}
         </div>
       )}
+    </section>
+  );
+}
 
-      <div className="drivers">
-        <div className="drivers-title">What&apos;s driving the anomaly</div>
-        {sorted.length === 0 ? (
-          <div className="muted small">{untrained ? 'Available once the model is trained.' : 'No contribution data.'}</div>
-        ) : (
-          sorted.slice(0, 8).map(([k, v], i) => (
-            <div key={k} className="driver-row">
-              <span className="driver-name">
-                <span className="swatch" style={{ background: `var(--series-${(i % 8) + 1})` }} aria-hidden />
-                {featureLabel(k, sensors)}
-              </span>
-              <span className="driver-track">
-                <span className="driver-bar" style={{ width: `${Math.max(1, v * 100)}%`, background: `var(--series-${(i % 8) + 1})` }} />
-              </span>
-              <span className="driver-val">{(v * 100).toFixed(0)} %</span>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
+/** How much each sensor adds to the anomaly score, largest first. */
+export function Drivers({ health, config, untrained }: { health: HealthResult | null; config: MachineConfig | null; untrained: boolean }) {
+  const contrib = untrained ? null : (health?.contributions ?? null);
+  const sorted = contrib ? Object.entries(contrib).sort((a, b) => b[1] - a[1]) : [];
+  return (
+    <section className="card drivers">
+      <div className="drivers-title">What&apos;s driving the anomaly</div>
+      {sorted.length === 0 ? (
+        <div className="muted small">{untrained ? 'Available once the model is trained.' : 'No contribution data.'}</div>
+      ) : (
+        sorted.slice(0, 8).map(([k, v]) => (
+          <div key={k} className="driver-row">
+            <span className="driver-name">{featureLabel(k, config?.sensors ?? [])}</span>
+            <span className="driver-val">{(v * 100).toFixed(0)} %</span>
+            <span className="driver-track" aria-hidden>
+              <span className="driver-bar" style={{ transform: `translateX(${Math.max(1, v * 100) - 100}%)` }} />
+            </span>
+          </div>
+        ))
+      )}
+    </section>
   );
 }

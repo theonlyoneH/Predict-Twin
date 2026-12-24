@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { SEVERITY } from '../components/Alerts';
 import { HealthReadout, Sparkline } from '../components/Gauges';
 import { IconBell, IconGrid, IconList, IconSearch } from '../components/icons';
+import { reason } from '../components/MachineState';
 import { machineState, PageHeader, StatusDot } from '../components/Shell';
 import { EmptyState, Segmented, Skeleton } from '../components/ui';
 import { useAlerts, useFleet, type SparkPoint } from '../hooks/useData';
@@ -25,23 +26,6 @@ export function useNow(ms = 5000): number {
     return () => window.clearInterval(t);
   }, [ms]);
   return now;
-}
-
-/** One-line explanation of a machine's state. */
-export function reason(m: FleetMachine): string {
-  if (!m.available) return 'Device not reachable';
-  if (m.modelStatus === 'untrained') return 'Learning normal behaviour: train the model in Settings';
-  const h = m.latestHealth;
-  if (!h || h.healthPct == null) return 'Waiting for the first health score';
-  if (m.mode === 'failed') return 'Machine has failed: replace the part';
-  const c = h.contributions;
-  if (h.healthPct >= 95 && !h.earlyWarning) return 'Running normally';
-  if (c) {
-    const [key, share] = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
-    const label = key === 'temp_excess' ? 'Temperature above expected' : (m.sensors.find((s) => s.key === key)?.label ?? key);
-    return `${label} is driving ${Math.round(share * 100)} % of the anomaly`;
-  }
-  return h.earlyWarning ? 'AI early warning: sensors drifting together' : 'Health below normal';
 }
 
 const SORTERS: Record<Sort, (a: FleetMachine, b: FleetMachine) => number> = {

@@ -1,15 +1,20 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RadialGauge } from '../../components/Gauges';
 import { HealthChart } from '../../components/HealthChart';
-import { MachineTwin } from '../../components/MachineTwin';
+import { StateLine } from '../../components/MachineState';
+import { Drivers, MachineTwin } from '../../components/MachineTwin';
 import { Segmented } from '../../components/ui';
-import { historySpanDays, RANGES, useEvents, useHealthHistory, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
+import { historySpanDays, RANGES, useEvents, useFleetSummary, useHealthHistory, useMachineAlerts, useMachineHealth, useModelInfo, type Range } from '../../hooks/useData';
 import type { useWebSocket } from '../../hooks/useWebSocket';
 import type { MachineConfig } from '../../types';
 import { HealthHistoryCard } from '../../components/HealthHistoryCard';
 import { RulCard } from '../../components/RulCard';
 import { EventList } from './EventsTab';
+
+// These two change every few minutes; the live values above them every second.
+const HistoryCard = memo(HealthHistoryCard);
+const Events = memo(EventList);
 
 export function OverviewTab({ machineId, live, config }: { machineId: number; live: ReturnType<typeof useWebSocket>; config: MachineConfig | null }) {
   const [range, setRange] = useState<Range>('live');
@@ -21,36 +26,56 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
   const latest = readings.at(-1);
   const scorerDown = status?.scorer === 'down';
   const now = latest ? Date.parse(latest.ts) : Date.now();
-  const untrained = status?.modelStatus === 'untrained';
+  const known = useFleetSummary()?.find((m) => m.id === machineId);
+  const untrained = (status?.modelStatus ?? known?.modelStatus) === 'untrained';
+  const offline = status != null && (!status.connected || !status.available);
+  const machine = useMemo(
+    () =>
+      known
+        ? { ...known, available: !offline && known.available, mode: status?.mode ?? known.mode, modelStatus: untrained ? 'untrained' : known.modelStatus, latestHealth: health ?? known.latestHealth }
+        : null,
+    [known, offline, status?.mode, untrained, health],
+  );
+  // no model, or no answer from it: an old score must not look like a current one
+  const score = scorerDown || untrained ? null : health;
   const history = useHealthHistory(machineId);
 
   return (
     <div className="stack-lg">
       {untrained && <LearningBanner machineId={machineId} />}
-      <section className="kpis" aria-label="Key figures">
-        <div className="card kpi-card kpi-gauge">
-          <RadialGauge value={scorerDown ? null : health?.healthPct} size={120} />
+      <MachineTwin
+        health={health}
+        reading={latest}
+        scorerDown={scorerDown}
+        config={config}
+        status={status}
+        untrained={untrained}
+        head={<StateLine m={machine} scorerDown={scorerDown} />}
+      />
+
+      <section className={`card kpis ${offline ? 'is-stale' : ''}`} aria-label="Key figures">
+        <div className="kpi">
+          <RadialGauge value={score?.healthPct} note={scorerDown ? 'No current score' : untrained ? 'Learning' : 'Waiting for a score'} />
         </div>
-        <div className="card kpi-card">
+        <div className="kpi">
           <div className="kpi-label">Failure risk</div>
-          <div className="kpi-value">
-            {health?.failureRisk == null || scorerDown ? '—' : Math.round(health.failureRisk)}
+          <div className={`kpi-value ${score?.failureRisk == null ? 'is-empty' : ''}`}>
+            {score?.failureRisk == null ? '—' : Math.round(score.failureRisk)}
             <span className="kpi-unit">%</span>
           </div>
           <div className="kpi-help">Health loss and how fast it is falling</div>
         </div>
-        <div className={`card kpi-card ${health?.earlyWarning ? 'kpi-alert' : ''}`}>
+        <div className={`kpi ${score?.earlyWarning ? 'kpi-alert' : ''}`}>
           <div className="kpi-label">AI early warning</div>
-          <div className="kpi-flag">{health?.earlyWarning == null ? '—' : health.earlyWarning ? '▲ Active' : '✓ None'}</div>
+          <div className={`kpi-flag ${score?.earlyWarning == null ? 'is-empty' : ''}`}>{score?.earlyWarning == null ? '—' : score.earlyWarning ? '▲ Active' : '✓ None'}</div>
           <div className="kpi-help">
-            Anomaly model at {health?.ifHealth == null ? '—' : `${Math.round(health.ifHealth)} %`} · warns below 80 %
+            Anomaly model at {score?.ifHealth == null ? '—' : `${Math.round(score.ifHealth)} %`} · warns below 80 %
           </div>
         </div>
-        <RulCard health={health} simulated={config ? config.simulated : null} historyDays={historySpanDays(history.points)} />
+        <RulCard health={score} simulated={config ? config.simulated : null} historyDays={historySpanDays(history.points)} />
       </section>
 
-      <MachineTwin health={health} reading={latest} scorerDown={scorerDown} config={config} status={status} untrained={untrained} />
-
+      <div className="overview-grid">
       <HealthChart
         controls={
           <Segmented
@@ -68,8 +93,9 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
         untrained={untrained}
         filename={`${status?.name ?? machineId}-health-${range}.csv`}
       />
+      <Drivers health={scorerDown ? null : health} config={config} untrained={untrained} />
 
-      <HealthHistoryCard points={history.points} error={history.error} machineName={status?.name ?? config?.name} />
+      <HistoryCard points={history.points} error={history.error} machineName={status?.name ?? config?.name} />
 
       <section className="card">
         <div className="section-bar">
@@ -78,8 +104,9 @@ export function OverviewTab({ machineId, live, config }: { machineId: number; li
             All events →
           </Link>
         </div>
-        <EventList events={events} compact />
+        <Events events={events} compact />
       </section>
+      </div>
     </div>
   );
 }
@@ -100,7 +127,7 @@ function LearningBanner({ machineId }: { machineId: number }) {
           device-flag alerts already work.
         </div>
         <div className="wear-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
-          <div className="wear-fill progress-fill" style={{ width: `${pct}%` }} />
+          <div className="wear-fill progress-fill" style={{ transform: `translateX(${pct - 100}%)` }} />
         </div>
       </div>
       <Link to={`/machines/${machineId}/settings`} className={`btn ${ready ? 'btn-primary' : 'btn-secondary'} btn-md`}>

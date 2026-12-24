@@ -12,9 +12,9 @@ export function RulCard({ health, simulated, historyDays }: { health: HealthResu
   const basis =
     health?.rulSource === 'history' ? (historyDays ? `from ${formatSpan(historyDays)} of history` : 'from the long-term history') : 'at real speed';
   return (
-    <div className="card kpi-card">
+    <div className="kpi">
       <div className="kpi-label">Remaining useful life</div>
-      <div className="kpi-value kpi-ttf">{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
+      <div className={`kpi-value kpi-ttf ${ttf == null ? 'is-empty' : ''}`}>{ttf == null ? '—' : `≈ ${formatDuration(ttf)}`}</div>
       <div className="kpi-help">
         {ttf != null
           ? health?.rulLowS != null && health?.rulHighS != null
