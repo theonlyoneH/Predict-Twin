@@ -1,7 +1,7 @@
 import { Link, Navigate, NavLink, useParams } from 'react-router-dom';
 import { MachineSwitcher, PageHeader } from '../components/Shell';
 import { EmptyState } from '../components/ui';
-import { useAlerts, useFleet, useMachineConfig } from '../hooks/useData';
+import { useAlerts, useFleetSummary, useMachineConfig } from '../hooks/useData';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { AlertsTab } from './machine/AlertsTab';
 import { EventsTab } from './machine/EventsTab';
@@ -43,7 +43,7 @@ export function MachinePage() {
   const params = useParams();
   const machineId = Number(params.id);
   const tab = (params.tab ?? 'overview') as Tab;
-  const { machines } = useFleet();
+  const machines = useFleetSummary();
   const live = useWebSocket(machineId);
   const { alerts: open } = useAlerts(['active', 'acknowledged'], machineId);
   const { status, socketOpen } = live;

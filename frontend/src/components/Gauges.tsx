@@ -3,15 +3,15 @@ import { BAND_LABEL, healthBand } from '../types';
 const BAND_VAR = { good: 'var(--good)', warning: 'var(--warning)', critical: 'var(--critical)' } as const;
 
 /** 270° arc meter for health %. The number is the primary read; the arc and band label support it. */
-export function RadialGauge({ value, size = 120, label = 'Health' }: { value: number | null | undefined; size?: number; label?: string }) {
+export function RadialGauge({ value, size = 104, label = 'Health', note }: { value: number | null | undefined; size?: number; label?: string; note?: string }) {
   const band = healthBand(value);
   const r = 42;
   const c = 2 * Math.PI * r;
   const arc = c * 0.75;
   const pct = value == null ? 0 : Math.max(0, Math.min(100, value)) / 100;
   return (
-    <div className="gauge" style={{ width: size }} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value ?? undefined}>
-      <svg viewBox="0 0 100 100" width={size} height={size}>
+    <div className="gauge" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value ?? undefined}>
+      <svg viewBox="5 5 90 82" width={size} height={size * (82 / 90)} aria-hidden>
         <g transform="rotate(135 50 50)">
           <circle cx="50" cy="50" r={r} fill="none" stroke="var(--grid)" strokeWidth="7" strokeLinecap="round" strokeDasharray={`${arc} ${c}`} />
           {value != null && (
@@ -24,11 +24,11 @@ export function RadialGauge({ value, size = 120, label = 'Health' }: { value: nu
               strokeWidth="7"
               strokeLinecap="round"
               strokeDasharray={`${arc * pct} ${c}`}
-              style={{ transition: 'stroke-dasharray 0.6s, stroke 0.6s' }}
+              className="gauge-arc"
             />
           )}
         </g>
-        <text x="50" y="52" textAnchor="middle" className="gauge-value" fill="var(--text)">
+        <text x="50" y="57" textAnchor="middle" className="gauge-value" fill="var(--text)">
           {value == null ? '—' : Math.round(value)}
           {value != null && (
             <tspan className="gauge-unit" fill="var(--text-2)">
@@ -36,15 +36,17 @@ export function RadialGauge({ value, size = 120, label = 'Health' }: { value: nu
             </tspan>
           )}
         </text>
-        <text x="50" y="68" textAnchor="middle" className="gauge-label" fill="var(--text-2)">
-          {label}
-        </text>
       </svg>
-      {band && (
-        <span className={`band band-${band}`}>
-          {BAND_LABEL[band].icon} {BAND_LABEL[band].label}
-        </span>
-      )}
+      <div className="gauge-side">
+        <div className="kpi-label">{label}</div>
+        {band ? (
+          <span className={`band band-${band}`}>
+            {BAND_LABEL[band].icon} {BAND_LABEL[band].label}
+          </span>
+        ) : (
+          note && <span className="kpi-help">{note}</span>
+        )}
+      </div>
     </div>
   );
 }
@@ -74,7 +76,9 @@ export function HealthReadout({ value, label = 'Health', note }: { value: number
         </span>
       </div>
       <div className="readout-scale" aria-hidden>
-        <span className="readout-fill" style={{ width: `${pct}%` }} />
+        <span className="readout-track">
+          <span className="readout-fill" style={{ transform: `translateX(${pct - 100}%)` }} />
+        </span>
         <span className="readout-tick" style={{ left: '40%' }} />
         <span className="readout-tick" style={{ left: '80%' }} />
       </div>

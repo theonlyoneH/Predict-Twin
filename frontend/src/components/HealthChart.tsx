@@ -3,6 +3,7 @@ import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveCont
 import type { HealthPoint } from '../hooks/useData';
 import type { Alert } from '../types';
 import { downloadCsv, fmtDateTime } from '../util';
+import { ACTIVE_DOT, BAND_LINE, GRID, TOOLTIP, X_AXIS, Y_AXIS } from './chartTheme';
 import { IconChart, IconDownload, IconTable } from './icons';
 import { Button, Segmented } from './ui';
 
@@ -112,7 +113,7 @@ export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filenam
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={data} margin={{ top: 28, right: 16, bottom: 0, left: 0 }}>
-              <CartesianGrid stroke="var(--grid)" vertical={false} />
+              <CartesianGrid {...GRID} />
               <XAxis
                 dataKey="t"
                 type="number"
@@ -120,15 +121,13 @@ export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filenam
                 domain={[fromMs, toMs]}
                 tickFormatter={(t: number) => fmt.format(t)}
                 minTickGap={60}
-                stroke="var(--axis)"
-                tick={{ fill: 'var(--muted)', fontSize: 11 }}
-                tickLine={false}
+                {...X_AXIS}
               />
-              <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} width={36} stroke="var(--axis)" tick={{ fill: 'var(--muted)', fontSize: 11 }} tickLine={false} axisLine={false} unit="%" />
-              <ReferenceLine y={80} stroke="var(--axis)" strokeDasharray="4 4" label={{ value: '80 %', position: 'insideBottomLeft', fill: 'var(--text-2)', fontSize: 10 }} />
-              <ReferenceLine y={40} stroke="var(--axis)" strokeDasharray="4 4" label={{ value: '40 %', position: 'insideBottomLeft', fill: 'var(--text-2)', fontSize: 10 }} />
-              <Area type="monotone" dataKey="risk" name="Failure risk" stroke="var(--series-2)" strokeWidth={1.5} fill="var(--series-2)" fillOpacity={0.14} isAnimationActive={false} connectNulls={false} dot={false} activeDot={{ r: 4, stroke: 'var(--surface)', strokeWidth: 2 }} />
-              <Line type="monotone" dataKey="health" name="Health" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} activeDot={{ r: 4, stroke: 'var(--surface)', strokeWidth: 2 }} />
+              <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} width={36} {...Y_AXIS} unit="%" />
+              <ReferenceLine y={80} {...BAND_LINE} label={{ value: '80 %', position: 'insideBottomLeft', fill: 'var(--text-2)', fontSize: 11 }} />
+              <ReferenceLine y={40} {...BAND_LINE} label={{ value: '40 %', position: 'insideBottomLeft', fill: 'var(--text-2)', fontSize: 11 }} />
+              <Area type="monotone" dataKey="risk" name="Failure risk" stroke="var(--series-2)" strokeWidth={1.5} fill="var(--series-2)" fillOpacity={0.14} isAnimationActive={false} connectNulls={false} dot={false} activeDot={ACTIVE_DOT} />
+              <Line type="monotone" dataKey="health" name="Health" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} activeDot={ACTIVE_DOT} />
               {markers.map(({ a, t }, i) => (
                 <ReferenceLine
                   key={a.id}
@@ -137,13 +136,11 @@ export function HealthChart({ points, alerts, fromMs, toMs, showSeconds, filenam
                   strokeWidth={1.5}
                   strokeDasharray={a.source === 'threshold' ? '5 4' : undefined}
                   ifOverflow="hidden"
-                  label={{ value: ruleLabel(a.ruleId), position: 'top', fill: 'var(--text-2)', fontSize: 10, dy: -(i % 2) * 12 + 0 }}
+                  label={{ value: ruleLabel(a.ruleId), position: 'top', fill: 'var(--text-2)', fontSize: 11, dy: -(i % 2) * 12 + 0 }}
                 />
               ))}
               <Tooltip
-                isAnimationActive={false}
-                cursor={{ stroke: 'var(--axis)', strokeWidth: 1 }}
-                contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text)', fontSize: 12 }}
+                {...TOOLTIP}
                 labelFormatter={(t: number) => fmt.format(t)}
                 formatter={(v: number, name: string) => [`${v == null ? '—' : v.toFixed(1)} %`, name]}
               />

@@ -71,8 +71,8 @@ export function SimSwitches({ machineId, profile, status }: { machineId: number;
 
   return (
     <div className="sim-switches">
-      <div className="side-title">
-        Inject a fault <span className="muted">· simulated</span>
+      <div className="sim-title">
+        Inject a fault <span className="sim-tag">Simulation</span>
       </div>
       {rows.map((r) => (
         <div key={r.id} className="sim-switch">
@@ -81,7 +81,7 @@ export function SimSwitches({ machineId, profile, status }: { machineId: number;
             {r.label}
             <span className={`sim-switch-state ${r.ok ? '' : 'is-bad'}`}>{r.state}</span>
           </span>
-          <button className={`btn btn-sm ${r.ok ? 'btn-danger-soft' : 'btn-primary'}`} disabled={disabled || busy != null} onClick={() => run(r.id, r.fn)}>
+          <button className={`btn btn-sm ${r.ok ? 'btn-secondary' : 'btn-primary'}`} disabled={disabled || busy != null} onClick={() => run(r.id, r.fn)}>
             {busy === r.id ? '…' : r.action}
           </button>
         </div>

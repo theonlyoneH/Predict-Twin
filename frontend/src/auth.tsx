@@ -2,6 +2,7 @@
  * Login state. The session lives in an HttpOnly cookie set by the backend, so the UI never sees the token: it only
  * asks /api/auth/me who it is. Any 401 from the API (session expired) brings the login form back.
  */
+import { BrandMark } from './components/icons';
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -66,7 +67,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <div className="login-wrap">
         <div className="login-card">
-          <h1>Predict-Twin</h1>
+          <div className="login-brand">
+              <BrandMark />
+              <h1>Predict-Twin</h1>
+            </div>
           <p className="muted">Cannot reach the backend. Start it and reload this page.</p>
           <button className="btn btn-md btn-primary" onClick={() => void refresh()}>
             Retry
@@ -124,7 +128,10 @@ function LoginForm({ onDone }: { onDone: (u: AuthUser) => void }) {
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={submit}>
-        <h1>Predict-Twin</h1>
+        <div className="login-brand">
+              <BrandMark />
+              <h1>Predict-Twin</h1>
+            </div>
         <p className="muted">Sign in to see and control the machines.</p>
         <label className="field">
           <span>User name</span>

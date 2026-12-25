@@ -1,20 +1,26 @@
 import { UserChip } from '../auth';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { useAlerts, useFleet } from '../hooks/useData';
+import { useAlerts, useFleetSummary } from '../hooks/useData';
 import { useSocketOpen } from '../hooks/useWebSocket';
 import { reconnectNow } from '../live';
 import { healthBand, type FleetMachine } from '../types';
 import { applyTheme, effectiveTheme } from '../util';
-import { IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
+import { BrandMark, IconBack, IconBell, IconChevronDown, IconDatabase, IconFleet, IconMoon, IconSettings, IconSun, IconUsers, IconWifiOff } from './icons';
 import { Menu } from './ui';
 
-/** Status dot for a machine: band colour + shape-free label carried by aria/title. */
+/** State of a machine for dots, cards and filters. Without a trained model there is no health to judge: "Learning", never "Healthy". */
 export function machineState(m: FleetMachine): { cls: string; label: string } {
   if (!m.available) return { cls: 'offline', label: 'Offline' };
+  if (m.modelStatus === 'untrained') return { cls: 'learning', label: 'Learning' };
   const b = healthBand(m.latestHealth?.healthPct);
   if (!b) return { cls: 'unknown', label: 'No score yet' };
   return { cls: b, label: b === 'good' ? 'Healthy' : b === 'warning' ? 'Degraded' : 'Critical' };
+}
+
+/** Rounded health for menus; empty when there is no current score. */
+function healthText(m: FleetMachine): string {
+  return m.available && m.modelStatus !== 'untrained' && m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : '';
 }
 
 export function StatusDot({ m }: { m: FleetMachine }) {
@@ -63,29 +69,25 @@ function ThemeSwitch({ compact = false }: { compact?: boolean }) {
 }
 
 function Sidebar() {
-  const { machines } = useFleet();
+  const machines = useFleetSummary();
   const { alerts } = useAlerts();
   const open = alerts?.length ?? 0;
   const critical = alerts?.filter((a) => a.severity === 'critical').length ?? 0;
   return (
     <aside className="sidebar" aria-label="Main navigation">
       <Link to="/" className="brand">
-        <span className="brand-mark" aria-hidden>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 13h4l2.5-6 4 11 2.5-5H21" />
-          </svg>
-        </span>
+        <BrandMark />
         <span className="brand-text side-label">
           <span className="brand-name">Predict-Twin</span>
           <span className="brand-sub">Machine health</span>
         </span>
       </Link>
       <nav className="side-nav">
-        <NavLink to="/" end className="side-link">
+        <NavLink to="/" end className="side-link" title="Fleet">
           <IconFleet />
           <span className="side-label">Fleet</span>
         </NavLink>
-        <NavLink to="/alerts" className="side-link">
+        <NavLink to="/alerts" className="side-link" title="Alerts">
           <IconBell />
           <span className="side-label">Alerts</span>
           {open > 0 && (
@@ -94,25 +96,25 @@ function Sidebar() {
             </span>
           )}
         </NavLink>
-        <NavLink to="/machines" end className="side-link">
+        <NavLink to="/machines" end className="side-link" title="Manage machines">
           <IconSettings />
           <span className="side-label">Manage machines</span>
         </NavLink>
-        <NavLink to="/users" className="side-link admin-only">
+        <NavLink to="/users" className="side-link admin-only" title="Users">
           <IconUsers />
           <span className="side-label">Users</span>
         </NavLink>
-        <NavLink to="/system" className="side-link admin-only">
+        <NavLink to="/system" className="side-link admin-only" title="System">
           <IconDatabase />
           <span className="side-label">System</span>
         </NavLink>
         <div className="side-section side-label">Machines</div>
         {machines?.map((m) => (
-          <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine">
+          <NavLink key={m.id} to={`/machines/${m.id}`} className="side-link side-machine" title={m.name}>
             <StatusDot m={m} />
             <span className="side-label">{m.name}</span>
             <span className="side-meta side-label">
-              {m.available && m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : ''}
+              {healthText(m)}
             </span>
           </NavLink>
         ))}
@@ -259,7 +261,7 @@ export function PageHeader({
               {crumbs.map((c, i) => (
                 <span key={i}>
                   {c.to ? <Link to={c.to}>{c.label}</Link> : <span aria-current="page">{c.label}</span>}
-                  {i < crumbs.length - 1 && <span className="crumb-sep">/</span>}
+                  {i < crumbs.length - 1 && <span className="crumb-sep" aria-hidden="true">/</span>}
                 </span>
               ))}
             </nav>
@@ -278,7 +280,7 @@ export function PageHeader({
 
 /** Dropdown to jump to another machine (keeps the current tab); `[` / `]` step through machines. */
 export function MachineSwitcher({ currentId, tab }: { currentId: number; tab: string }) {
-  const { machines } = useFleet();
+  const machines = useFleetSummary();
   const nav = useNavigate();
   const list = machines ?? [];
   const current = list.find((m) => m.id === currentId);
@@ -324,7 +326,7 @@ export function MachineSwitcher({ currentId, tab }: { currentId: number; tab: st
               <StatusDot m={m} />
               <span className="menu-item-name">{m.name}</span>
               <span className="menu-item-meta">
-                {m.available ? (m.latestHealth?.healthPct != null ? `${Math.round(m.latestHealth.healthPct)} %` : '—') : 'offline'}
+                {!m.available ? 'offline' : m.modelStatus === 'untrained' ? 'learning' : healthText(m) || '—'}
               </span>
             </button>
           ))}

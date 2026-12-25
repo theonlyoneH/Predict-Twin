@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { subscribe } from '../live';
+import { useExitList } from '../motion';
 import type { Alert, AlertSeverity } from '../types';
 import { downloadCsv, fmtDateTime } from '../util';
 import { ruleLabel } from './HealthChart';
@@ -30,20 +31,25 @@ function statusText(a: Alert): string {
   return 'Active';
 }
 
+const NO_ALERTS: Alert[] = [];
+const alertId = (a: Alert) => a.id;
+
 interface TableProps {
   alerts: Alert[] | null;
   names: Record<number, string>;
   showMachine?: boolean;
+  emptyTitle?: string;
   emptyText?: string;
   selectable?: boolean;
   filename?: string;
 }
 
-export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No alerts.', selectable = false, filename }: TableProps) {
+export function AlertsTable({ alerts, names, showMachine = true, emptyTitle = 'All clear', emptyText = 'No alerts.', selectable = false, filename }: TableProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const confirm = useConfirm();
+  const rows = useExitList(alerts ?? NO_ALERTS, alertId, 180);
 
   // Drop selections that are no longer listed.
   useEffect(() => {
@@ -70,7 +76,7 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
       </div>
     );
   }
-  if (!alerts.length) return <EmptyState icon={<IconCheck size={28} />} title="All clear">{emptyText}</EmptyState>;
+  if (!rows.length) return <EmptyState icon={<IconCheck size={28} />} title={emptyTitle}>{emptyText}</EmptyState>;
 
   const actionable = alerts.filter((a) => a.status !== 'resolved');
   const sel = alerts.filter((a) => selected.has(a.id));
@@ -172,10 +178,14 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
             </tr>
           </thead>
           <tbody>
-            {alerts.map((a) => (
-              <tr key={a.id} className={`st-${a.status} ${selected.has(a.id) ? 'is-selected' : ''}`}>
+            {rows.map(({ item: a, leaving }) => (
+              <tr
+                key={a.id}
+                className={`st-${a.status} row-${a.severity} ${selected.has(a.id) ? 'is-selected' : ''} ${leaving ? 'is-leaving' : ''}`}
+                aria-hidden={leaving || undefined}
+              >
                 {selectable && (
-                  <td className="check">
+                  <td className="check c-check">
                     <input
                       type="checkbox"
                       aria-label={`Select ${ruleLabel(a.ruleId)} raised ${fmtDateTime.format(new Date(a.raisedAt))}`}
@@ -185,25 +195,29 @@ export function AlertsTable({ alerts, names, showMachine = true, emptyText = 'No
                     />
                   </td>
                 )}
-                <td className="nowrap">{fmtDateTime.format(new Date(a.raisedAt))}</td>
+                <td className="nowrap c-raised">{fmtDateTime.format(new Date(a.raisedAt))}</td>
                 {showMachine && (
-                  <td>
+                  <td className="c-machine">
                     <Link to={`/machines/${a.machineId}`}>{names[a.machineId] ?? `#${a.machineId}`}</Link>
                   </td>
                 )}
-                <td>
+                <td className="c-alert">
                   <div className="cell-title">{ruleLabel(a.ruleId)}</div>
                   <div className="muted small">{a.message}</div>
                 </td>
-                <td>
+                <td className="c-sev">
                   <SeverityBadge severity={a.severity} />
                 </td>
-                <td className="nowrap">{SOURCE[a.source]}</td>
-                <td className="num nowrap">
+                <td className="nowrap c-source">{SOURCE[a.source]}</td>
+                <td className="num nowrap c-value">
                   {a.value == null ? '—' : a.value.toFixed(1)} / {a.threshold == null ? '—' : a.threshold}
                 </td>
-                <td className="nowrap">{statusText(a)}</td>
-                <td>
+                <td className="c-status">
+                  <span key={a.status} className="alert-status">
+                    <i aria-hidden /> {statusText(a)}
+                  </span>
+                </td>
+                <td className="c-actions">
                   <div className="row-actions operator-only">
                     {a.status === 'active' && (
                       <Button size="sm" disabled={busy} onClick={() => act([a.id], (id) => api.ack(id))}>
@@ -274,7 +288,8 @@ export function ToastHost({ names, children }: { names: Record<number, string>; 
     [arm, dismiss],
   );
 
-  const visible = toasts.slice(0, MAX_VISIBLE);
+  const visible = useMemo(() => toasts.slice(0, MAX_VISIBLE), [toasts]);
+  const slots = useExitList(visible, alertId, 180);
   const hidden = toasts.length - visible.length;
 
   return (
@@ -286,8 +301,9 @@ export function ToastHost({ names, children }: { names: Record<number, string>; 
         onMouseEnter={() => (hovering.current = true)}
         onMouseLeave={() => (hovering.current = false)}
       >
-        {visible.map((alert) => (
-          <div key={alert.id} className={`toast sev-${alert.severity}`} role={alert.severity === 'critical' ? 'alert' : 'status'}>
+        {slots.map(({ item: alert, leaving }) => (
+          <div key={alert.id} className={`toast-slot ${leaving ? 'is-leaving' : ''}`} aria-hidden={leaving || undefined}>
+          <div className={`toast sev-${alert.severity}`} role={alert.severity === 'critical' ? 'alert' : 'status'}>
             <div className="toast-body">
               <div className="toast-title">
                 {SEVERITY[alert.severity].icon} {names[alert.machineId] ?? `Machine ${alert.machineId}`} · {ruleLabel(alert.ruleId)}
@@ -311,6 +327,7 @@ export function ToastHost({ names, children }: { names: Record<number, string>; 
             <button className="toast-x" aria-label="Dismiss" onClick={() => dismiss(alert.id)}>
               <IconX size={16} />
             </button>
+          </div>
           </div>
         ))}
         {hidden > 0 && (

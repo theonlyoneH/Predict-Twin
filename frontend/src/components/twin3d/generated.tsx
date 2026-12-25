@@ -347,7 +347,7 @@ function GlbTwin({ spec, parts, showLabels, placing, onPlace, onSnapshot, url }:
         const active = c.hover === id || c.selected === id;
         tint.set(lvl === 'warning' || lvl === 'critical' ? c.colors[lvl] : '#7fa2ff');
         if (lvl === 'warning') k = 0.45;
-        if (lvl === 'critical') k = 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5));
+        if (lvl === 'critical') k = c.reduced ? 0.75 : 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5));
         if (active) k += 0.3;
       }
       for (const m of mats) {
@@ -424,7 +424,7 @@ function Hotspot({ id, placed }: { id: string; placed: boolean }) {
     const r = ring.current;
     if (!r) return;
     r.quaternion.copy(camera.quaternion);
-    const pulse = lvl === 'critical' ? 1 + 0.35 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5)) : 1;
+    const pulse = lvl === 'critical' && !c.reduced ? 1 + 0.35 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * 5)) : 1;
     r.scale.setScalar((active ? 1.35 : 1) * pulse);
   });
   return (

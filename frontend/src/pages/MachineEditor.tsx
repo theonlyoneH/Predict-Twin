@@ -6,7 +6,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api';
-import { IconCheck, IconChevronRight, IconChip, IconPlus, IconPump, IconSearch, IconSensor, IconX } from '../components/icons';
+import { IconCheck, IconChevronRight, IconChip, IconFolder, IconPlus, IconPump, IconSearch, IconSensor, IconX } from '../components/icons';
 import { PageHeader } from '../components/Shell';
 import { Button, EmptyState, Skeleton } from '../components/ui';
 const TwinBuilder = lazy(() => import('../components/TwinBuilder').then((m) => ({ default: m.TwinBuilder })));
@@ -60,6 +60,13 @@ export function MachineEditor() {
   const { reload: reloadFleet } = useFleet();
 
   const [step, setStep] = useState(editId ? 2 : 1);
+  // which way the wizard last moved, for the direction its content comes in from
+  const [seenStep, setSeenStep] = useState(step);
+  const [dir, setDir] = useState('');
+  if (step !== seenStep) {
+    setDir(step > seenStep ? 'is-next' : 'is-prev');
+    setSeenStep(step);
+  }
   const [existing, setExisting] = useState<MachineConfig | null>(null);
   /** The machine just created (step 5). */
   const [created, setCreated] = useState<MachineConfig | null>(null);
@@ -199,6 +206,7 @@ export function MachineEditor() {
         </div>
       )}
 
+      <div key={step} className={`step-panel ${dir}`}>
       {step === 1 && (
         <section className="profile-grid">
           {profiles.map((p) => (
@@ -366,6 +374,7 @@ export function MachineEditor() {
           </div>
         </div>
       )}
+      </div>
     </>
   );
 }
@@ -748,7 +757,7 @@ function OpcBrowser({ connectionId, existing, onPick }: { connectionId: number; 
             <button className="link-btn inline" onClick={() => setPath(path.slice(0, i + 1))}>
               {p.name}
             </button>
-            {i < path.length - 1 && <span className="crumb-sep">/</span>}
+            {i < path.length - 1 && <span className="crumb-sep" aria-hidden="true">/</span>}
           </span>
         ))}
       </nav>
@@ -760,7 +769,9 @@ function OpcBrowser({ connectionId, existing, onPick }: { connectionId: number; 
           <li key={n.nodeId}>
             {n.nodeClass === 'Object' ? (
               <button className="browse-item" onClick={() => setPath([...path, { nodeId: n.nodeId, name: n.displayName }])}>
-                <span>📁 {n.displayName}</span>
+                <span className="browse-name">
+                  <IconFolder size={16} /> {n.displayName}
+                </span>
                 <IconChevronRight size={14} />
               </button>
             ) : (

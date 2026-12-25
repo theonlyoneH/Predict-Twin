@@ -3,6 +3,7 @@ import { CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer,
 import { historySpanDays } from '../hooks/useData';
 import type { HealthHistoryPoint } from '../types';
 import { downloadCsv, fmtDateTime } from '../util';
+import { ACTIVE_DOT, BAND_LINE, GRID, TOOLTIP, X_AXIS, Y_AXIS } from './chartTheme';
 import { IconChart, IconDownload, IconTable } from './icons';
 import { Button, Segmented, Skeleton } from './ui';
 
@@ -80,7 +81,7 @@ export function HealthHistoryCard({ points, error, machineName, nowMs }: Props) 
     body = (
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={data} margin={{ top: 12, right: 16, bottom: 0, left: 0 }}>
-          <CartesianGrid stroke="var(--grid)" vertical={false} />
+          <CartesianGrid {...GRID} />
           <XAxis
             dataKey="t"
             type="number"
@@ -88,19 +89,15 @@ export function HealthHistoryCard({ points, error, machineName, nowMs }: Props) 
             domain={[fromMs, now]}
             tickFormatter={(t: number) => fmt.format(t)}
             minTickGap={50}
-            stroke="var(--axis)"
-            tick={{ fill: 'var(--muted)', fontSize: 11 }}
-            tickLine={false}
+            {...X_AXIS}
           />
-          <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} width={36} stroke="var(--axis)" tick={{ fill: 'var(--muted)', fontSize: 11 }} tickLine={false} axisLine={false} unit="%" />
-          <ReferenceLine y={80} stroke="var(--axis)" strokeDasharray="4 4" />
-          <ReferenceLine y={40} stroke="var(--axis)" strokeDasharray="4 4" />
+          <YAxis domain={[0, 100]} ticks={[0, 20, 40, 60, 80, 100]} width={36} {...Y_AXIS} unit="%" />
+          <ReferenceLine y={80} {...BAND_LINE} />
+          <ReferenceLine y={40} {...BAND_LINE} />
           <Line type="monotone" dataKey="min" name="Lowest" stroke="var(--series-1)" strokeOpacity={0.55} strokeWidth={1.5} strokeDasharray="4 3" dot={false} isAnimationActive={false} connectNulls={false} />
-          <Line type="monotone" dataKey="mean" name="Mean" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} activeDot={{ r: 4, stroke: 'var(--surface)', strokeWidth: 2 }} />
+          <Line type="monotone" dataKey="mean" name="Mean" stroke="var(--series-1)" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} activeDot={ACTIVE_DOT} />
           <Tooltip
-            isAnimationActive={false}
-            cursor={{ stroke: 'var(--axis)', strokeWidth: 1 }}
-            contentStyle={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text)', fontSize: 12 }}
+            {...TOOLTIP}
             labelFormatter={(t: number) => fmtDateTime.format(t)}
             formatter={(v: number, name: string) => [`${v.toFixed(1)} %`, `${name} health`]}
           />
@@ -161,7 +158,7 @@ export function HealthHistoryCard({ points, error, machineName, nowMs }: Props) 
           <i className="lg-line" style={{ background: 'var(--series-1)' }} /> Mean health
         </span>
         <span>
-          <i className="lg-marker dashed" /> Lowest in 10 min
+          <i className="lg-line lg-dashed" /> Lowest in 10 min
         </span>
       </div>
       <div className="health-chart-body">{body}</div>
